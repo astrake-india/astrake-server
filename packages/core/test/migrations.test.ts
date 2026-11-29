@@ -2,20 +2,20 @@ import { describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { LumoraDatabase } from "../src/db";
-import { LumoraMigrationEngine } from "../src/migrations";
-import { LumoraEventEmitter } from "../src/events";
-import { resolveLumoraConfig } from "../src/config";
-import type { LumoraEventMap, LumoraConfig } from "../src/types";
+import { AstrakeDatabase } from "../src/db";
+import { AstrakeMigrationEngine } from "../src/migrations";
+import { AstrakeEventEmitter } from "../src/events";
+import { resolveAstrakeConfig } from "../src/config";
+import type { AstrakeEventMap, AstrakeConfig } from "../src/types";
 import { backupSqliteDatabase } from "../src/sqlite-backup";
 import { stat } from "node:fs/promises";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-async function createFixture(overrides: Partial<LumoraConfig> = {}) {
-  const migrationsDir = await mkdtemp(path.join(os.tmpdir(), "lumora-migrations-"));
+async function createFixture(overrides: Partial<AstrakeConfig> = {}) {
+  const migrationsDir = await mkdtemp(path.join(os.tmpdir(), "astrake-migrations-"));
 
-  const baseConfig: LumoraConfig = {
+  const baseConfig: AstrakeConfig = {
     name: "test",
     mode: "development",
     api: { base: "/api", version: "v1" },
@@ -25,7 +25,7 @@ async function createFixture(overrides: Partial<LumoraConfig> = {}) {
     ...overrides
   };
 
-  const config = resolveLumoraConfig(baseConfig, migrationsDir);
+  const config = resolveAstrakeConfig(baseConfig, migrationsDir);
   // Override resolved migrations.dir to our temp dir when mode is set via overrides
   const resolvedConfig = {
     ...config,
@@ -36,8 +36,8 @@ async function createFixture(overrides: Partial<LumoraConfig> = {}) {
     }
   };
 
-  const events = new LumoraEventEmitter<LumoraEventMap>();
-  const db = new LumoraDatabase(baseConfig.database, events);
+  const events = new AstrakeEventEmitter<AstrakeEventMap>();
+  const db = new AstrakeDatabase(baseConfig.database, events);
   await db.connect();
 
   return { db, config: resolvedConfig, migrationsDir };
@@ -49,10 +49,10 @@ async function addMigration(dir: string, filename: string, sql: string) {
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
 
-describe("LumoraMigrationEngine", () => {
+describe("AstrakeMigrationEngine", () => {
   test("creates _migrations ledger table on first run", async () => {
     const { db, config } = await createFixture();
-    const engine = new LumoraMigrationEngine(db, config);
+    const engine = new AstrakeMigrationEngine(db, config);
 
     await engine.run(); // no migration files — should still create the table
 
@@ -77,7 +77,7 @@ describe("LumoraMigrationEngine", () => {
       "CREATE TABLE IF NOT EXISTS `orders` (`id` VARCHAR(191) PRIMARY KEY, `user_id` TEXT NOT NULL, `created_at` TEXT NOT NULL, `updated_at` TEXT NOT NULL)"
     );
 
-    const engine = new LumoraMigrationEngine(db, config);
+    const engine = new AstrakeMigrationEngine(db, config);
     await engine.run();
 
     const applied = await db.getAppliedMigrations();
@@ -97,7 +97,7 @@ describe("LumoraMigrationEngine", () => {
       "CREATE TABLE IF NOT EXISTS `tags` (`id` VARCHAR(191) PRIMARY KEY, `name` TEXT NOT NULL, `created_at` TEXT NOT NULL, `updated_at` TEXT NOT NULL)"
     );
 
-    const engine = new LumoraMigrationEngine(db, config);
+    const engine = new AstrakeMigrationEngine(db, config);
     await engine.run();
 
     // Run again — should not duplicate
@@ -115,7 +115,7 @@ describe("LumoraMigrationEngine", () => {
     await addMigration(migrationsDir, "20260524_001_a.sql", "SELECT 1");
     await addMigration(migrationsDir, "20260524_002_b.sql", "SELECT 2");
 
-    const engine = new LumoraMigrationEngine(db, config);
+    const engine = new AstrakeMigrationEngine(db, config);
 
     // Before any apply
     const before = await engine.status();
@@ -140,9 +140,9 @@ describe("LumoraMigrationEngine", () => {
 
     await addMigration(migrationsDir, "20260524_001_strict.sql", "SELECT 1");
 
-    const engine = new LumoraMigrationEngine(db, config);
+    const engine = new AstrakeMigrationEngine(db, config);
 
-    await expect(engine.run()).rejects.toThrow("bun run lumora migrate");
+    await expect(engine.run()).rejects.toThrow("bun run astrake-server migrate");
 
     await db.close();
   });
@@ -155,14 +155,14 @@ describe("LumoraMigrationEngine", () => {
     await addMigration(migrationsDir, "20260524_001_already_done.sql", "SELECT 1");
 
     // Apply first, then check strict mode is happy
-    const engineAuto = new LumoraMigrationEngine(db, {
+    const engineAuto = new AstrakeMigrationEngine(db, {
       ...config,
       migrations: { ...config.migrations, mode: "auto" }
     });
     await engineAuto.applyPending();
 
     // Now strict mode should not throw
-    const engineStrict = new LumoraMigrationEngine(db, config);
+    const engineStrict = new AstrakeMigrationEngine(db, config);
     await expect(engineStrict.run()).resolves.toBeUndefined();
 
     await db.close();
@@ -175,7 +175,7 @@ describe("LumoraMigrationEngine", () => {
 
     await addMigration(migrationsDir, "20260524_001_should_skip.sql", "SELECT 1");
 
-    const engine = new LumoraMigrationEngine(db, config);
+    const engine = new AstrakeMigrationEngine(db, config);
     await engine.run();
 
     // _migrations table should not exist
@@ -196,7 +196,7 @@ describe("LumoraMigrationEngine", () => {
     const sql = "CREATE TABLE IF NOT EXISTS `dry` (`id` VARCHAR(191) PRIMARY KEY, `created_at` TEXT NOT NULL, `updated_at` TEXT NOT NULL)";
     await addMigration(migrationsDir, "20260524_001_dry.sql", sql);
 
-    const engine = new LumoraMigrationEngine(db, config);
+    const engine = new AstrakeMigrationEngine(db, config);
     const results = await engine.applyPending({ dryRun: true });
 
     expect(results.length).toBe(1);
@@ -216,7 +216,7 @@ describe("LumoraMigrationEngine", () => {
 
     await addMigration(migrationsDir, "20260524_001_bad.sql", "THIS IS NOT VALID SQL !!!!");
 
-    const engine = new LumoraMigrationEngine(db, config);
+    const engine = new AstrakeMigrationEngine(db, config);
     await expect(engine.run()).rejects.toThrow();
 
     // Nothing should be committed
@@ -240,7 +240,7 @@ describe("LumoraMigrationEngine", () => {
       }
     };
 
-    const engine = new LumoraMigrationEngine(db, resolvedConfig);
+    const engine = new AstrakeMigrationEngine(db, resolvedConfig);
     await expect(engine.run()).resolves.toBeUndefined();
 
     await db.close();
@@ -257,7 +257,7 @@ describe("LumoraMigrationEngine", () => {
       }
     });
 
-    const engine = new LumoraMigrationEngine(db, config);
+    const engine = new AstrakeMigrationEngine(db, config);
     await engine.run();
 
     const applied = await db.getAppliedMigrations();
@@ -274,7 +274,7 @@ describe("LumoraMigrationEngine", () => {
 
 describe("sqlite-backup", () => {
   test("creates a backup file for a valid sqlite database", async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "lumora-backup-"));
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "astrake-backup-"));
     const dbPath = path.join(tmpDir, "test.sqlite");
     await writeFile(dbPath, "fake sqlite data", "utf8");
 

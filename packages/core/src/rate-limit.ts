@@ -1,4 +1,7 @@
 import type { Context, MiddlewareHandler } from "hono";
+import type { AstrakeDatabaseConfig } from "./types";
+
+type DbClient = AstrakeDatabaseConfig["client"];
 
 export interface RateLimitStore {
   increment(key: string, windowMs: number): Promise<{ count: number; resetAt: number }>;
@@ -36,41 +39,98 @@ export class MemoryRateLimitStore implements RateLimitStore {
   }
 }
 
-export class PostgresRateLimitStore implements RateLimitStore {
+export class DatabaseRateLimitStore implements RateLimitStore {
   private initPromise: Promise<void>;
+  private readonly client: DbClient;
+  private readonly schema?: string;
 
-  constructor(private sql: import("bun").SQL, private schema?: string) {
-    this.initPromise = this.init().catch(err => {
-      console.error("[lumora:rate-limit] Error initializing table:", err);
+  constructor(
+    private sql: import("bun").SQL,
+    opts?: { client?: DbClient; schema?: string } | string
+  ) {
+    if (typeof opts === "string") {
+      this.client = "postgresql";
+      this.schema = opts;
+    } else {
+      this.client = opts?.client ?? "postgresql";
+      this.schema = opts?.schema;
+    }
+    this.initPromise = this.init().catch((err) => {
+      console.error("[astrake:rate-limit] Error initializing table:", err);
     });
   }
 
+  private get tableName(): string {
+    if (this.client === "postgresql") {
+      const safeSchema = this.schema && this.schema !== "public" ? this.schema.replace(/[`"]/g, "") : undefined;
+      return safeSchema ? `"${safeSchema}"."_astrake_rate_limits"` : `"_astrake_rate_limits"`;
+    }
+    return "`_astrake_rate_limits`";
+  }
+
   private async init() {
-    const safeSchema = this.schema?.replace(/[`"]/g, "");
-    const table = safeSchema ? `"${safeSchema}"."lumora_rate_limits"` : `"lumora_rate_limits"`;
-    await this.sql.unsafe(`
-      CREATE TABLE IF NOT EXISTS ${table} (
-        key TEXT PRIMARY KEY,
-        count INTEGER NOT NULL,
-        reset BIGINT NOT NULL
-      )
-    `);
+    const table = this.tableName;
+    if (this.client === "postgresql") {
+      await this.sql.unsafe(`
+        CREATE TABLE IF NOT EXISTS ${table} (
+          key TEXT PRIMARY KEY,
+          count INTEGER NOT NULL,
+          reset BIGINT NOT NULL
+        )
+      `);
+    } else if (this.client === "mysql") {
+      await this.sql.unsafe(`
+        CREATE TABLE IF NOT EXISTS ${table} (
+          \`key\` VARCHAR(255) PRIMARY KEY,
+          \`count\` INTEGER NOT NULL,
+          \`reset\` BIGINT NOT NULL
+        )
+      `);
+    } else {
+      await this.sql.unsafe(`
+        CREATE TABLE IF NOT EXISTS ${table} (
+          \`key\` TEXT PRIMARY KEY,
+          \`count\` INTEGER NOT NULL,
+          \`reset\` INTEGER NOT NULL
+        )
+      `);
+    }
   }
 
   async increment(key: string, windowMs: number) {
     await this.initPromise;
-    const safeSchema = this.schema?.replace(/[`"]/g, "");
-    const table = safeSchema ? `"${safeSchema}"."lumora_rate_limits"` : `"lumora_rate_limits"`;
+    const table = this.tableName;
     const safeKey = key.replace(/'/g, "''");
     const now = Date.now();
     const reset = now + windowMs;
+
+    if (this.client === "mysql") {
+      const rows = await this.sql.begin(async (tx) => {
+        await tx.unsafe(`
+          INSERT INTO ${table} (\`key\`, \`count\`, \`reset\`)
+          VALUES ('${safeKey}', 1, ${reset})
+          ON DUPLICATE KEY UPDATE
+            \`count\` = IF(\`reset\` < ${now}, 1, \`count\` + 1),
+            \`reset\` = IF(\`reset\` < ${now}, ${reset}, \`reset\`)
+        `);
+        return await tx.unsafe<{ count: number | string; reset: number | string }[]>(
+          `SELECT \`count\`, \`reset\` FROM ${table} WHERE \`key\` = '${safeKey}' LIMIT 1`
+        );
+      });
+      const row = rows[0] ?? { count: 1, reset };
+      return { count: Number(row.count), resetAt: Number(row.reset) };
+    }
+
+    const qKey = this.client === "postgresql" ? "key" : "`key`";
+    const qCount = this.client === "postgresql" ? "count" : "`count`";
+    const qReset = this.client === "postgresql" ? "reset" : "`reset`";
     const query = `
-      INSERT INTO ${table} (key, count, reset)
+      INSERT INTO ${table} (${qKey}, ${qCount}, ${qReset})
       VALUES ('${safeKey}', 1, ${reset})
-      ON CONFLICT (key) DO UPDATE SET
-        count = CASE WHEN ${table}.reset < ${now} THEN 1 ELSE ${table}.count + 1 END,
-        reset = CASE WHEN ${table}.reset < ${now} THEN ${reset} ELSE ${table}.reset END
-      RETURNING count, reset
+      ON CONFLICT (${qKey}) DO UPDATE SET
+        ${qCount} = CASE WHEN ${table}.${qReset} < ${now} THEN 1 ELSE ${table}.${qCount} + 1 END,
+        ${qReset} = CASE WHEN ${table}.${qReset} < ${now} THEN ${reset} ELSE ${table}.${qReset} END
+      RETURNING ${qCount} AS count, ${qReset} AS reset
     `;
     const rows = await this.sql.unsafe<{ count: number | string; reset: number | string }[]>(query);
     const row = rows[0] ?? { count: 1, reset };

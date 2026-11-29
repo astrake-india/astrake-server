@@ -1,6 +1,6 @@
-# @astrake/lumora-server — Upstream Feature Requests & Bug Reports
+# @astrake/server — Upstream Feature Requests & Bug Reports
 
-**Framework:** `@astrake/lumora-server`  
+**Framework:** `@astrake/server`  
 **Version tested:** `^0.6.3`  
 **Submitted by:** Enterprise consumer (production multi-module application)  
 **Date:** 2026-08-08  
@@ -9,7 +9,7 @@
 
 ## Context
 
-This document was prepared after running `@astrake/lumora-server` in a production, multi-module, multi-tenant application serving a regulated industry. The issues below were discovered through real-world use — not theoretical analysis. Each item is grounded in observed behavior or a demonstrable gap in the current framework surface area.
+This document was prepared after running `@astrake/server` in a production, multi-module, multi-tenant application serving a regulated industry. The issues below were discovered through real-world use — not theoretical analysis. Each item is grounded in observed behavior or a demonstrable gap in the current framework surface area.
 
 The requests are grouped into three tiers:
 
@@ -30,7 +30,7 @@ The requests are grouped into three tiers:
 
 #### Problem
 
-The `rateLimit()` middleware exported by `@astrake/lumora-server` uses an **in-memory `Map`** as its counter store. This is fundamentally broken in any production deployment:
+The `rateLimit()` middleware exported by `@astrake/server` uses an **in-memory `Map`** as its counter store. This is fundamentally broken in any production deployment:
 
 1. **Single process**: Counters reset on every server restart. A restarted server immediately gives every IP a fresh window.
 2. **Multi-worker / clustered**: Each worker process has its own isolated `Map`. A caller can round-robin across workers and trivially bypass any per-IP limit. A 5 req/min login rate limit applied with `rateLimit({ limit: 5, windowMs: 60_000 })` is completely non-functional in a cluster.
@@ -735,7 +735,7 @@ This is a straightforward TypeScript export omission.
 Export the transaction SQL type from the framework's public API:
 
 ```typescript
-import type { LumoraSqlTransaction, LumoraDatabase } from "@astrake/lumora-server";
+import type { LumoraSqlTransaction, LumoraDatabase } from "@astrake/server";
 
 // Now usable in type annotations:
 await db.sql.begin(async (sql: LumoraSqlTransaction) => {
@@ -750,7 +750,7 @@ async function createOrder(sql: LumoraSqlTransaction, data: OrderData) {
 ```
 
 **Acceptance Criteria:**
-- [ ] `LumoraSqlTransaction` (or equivalent) is exported from `@astrake/lumora-server`
+- [ ] `LumoraSqlTransaction` (or equivalent) is exported from `@astrake/server`
 - [ ] `LumoraDatabase` is exported and matches the type of `ctx.db` and `instance.database`
 - [ ] All type parameters are documented in the API reference
 - [ ] `db.sql.begin()` callback parameter is typed using this exported type (no `any` necessary)
@@ -778,4 +778,4 @@ async function createOrder(sql: LumoraSqlTransaction, data: OrderData) {
 
 ---
 
-*This document represents feature requests and bug reports from a production user of `@astrake/lumora-server`. All issues are grounded in observed framework behavior. Priority ordering reflects real-world risk and user impact.*
+*This document represents feature requests and bug reports from a production user of `@astrake/server`. All issues are grounded in observed framework behavior. Priority ordering reflects real-world risk and user impact.*

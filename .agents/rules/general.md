@@ -1,13 +1,13 @@
-# Lumora Server - Monorepo General Development Rules
+# `@astrake/server` — Monorepo General Development Rules
 
-This catalog defines general monorepo conventions for validation and releases.
+This catalog defines repository-wide development, testing, and release rules.
 
 ## General Repository Hard Rules
 
-| ID | Rule | Violation |
+| ID | Rule | Requirement |
 |---|---|---|
-| G1 | **Conventional Commits Only** | Commits MUST use standard conventional syntax (e.g., `feat:`, `fix:`, `docs:`, `chore:`). Commits that violate this break the changelog generation script. |
-| G2 | **Pre-Commit Verification** | Run the complete verification checklist (`bun run check`, `bun test`, `bun run build`) before making PRs or declaring a task complete. |
-| G3 | **Release Automation** | Do NOT create NPM packages or GitHub releases manually. Bump the `VERSION` file, run `bun run release:prep`, commit, and let the CI pipeline publish. |
-| G4 | **Branch-First for DB/CI/Test Changes** | Any commit that touches `packages/core/src/db.ts`, any `pg-*.test.ts`, or any `.github/workflows/*.yml` MUST be on a feature/fix branch. The branch must pass CI (green `ci.yml`) before it is merged to `main`. Direct pushes to `main` for these files are prohibited. |
-| G5 | **Full Local Suite Before Branch Push** | Before pushing any branch, run `bun test` locally. If PostgreSQL is configured via `.env`, all 153 tests must pass. If not configured, 148 non-pg tests must pass and the remaining 5 are expected to fail with connection refused. Never push with unexpected test failures. |
+| G1 | **Conventional Commits Only** | Commits MUST use standard Conventional Commit syntax (`feat:`, `fix:`, `perf:`, `refactor:`, `docs:`, `chore:`, `ci:`, `build:`, `test:`). `tools/changelog.ts` depends on this format. |
+| G2 | **Full CI-Parity Verification** | Run `bun run validate` (executes `check`, `bun test --jobs=1`, `build`, and `version:sync`) and `bun run typecheck` before opening a PR or marking work complete. |
+| G3 | **Automated OIDC Releases** | Never run `npm publish` or create GitHub Releases manually. Update `VERSION`, run `bun run release:prep`, commit `chore(release): bump version to X.Y.Z`, and merge via PR to `main` so `.github/workflows/release.yml` publishes via npm OIDC Trusted Publishing. |
+| G4 | **Branch-First Release Gate** | Any commit touching `packages/core/src/db.ts`, `packages/core/test/pg-*.test.ts`, `.github/workflows/*.yml`, or `bun-types` boundaries MUST go through a branch + Pull Request with green CI before merging to `main`. Never push these directly to `main`. |
+| G5 | **Full Local Suite Before Push** | Run `bun test --jobs=1` locally before pushing. With `TEST_PG_URL` configured in `.env`, all tests across all 38 files (including 4 `pg-*.test.ts` files / 6 PG tests) must pass. Never push with unexpected test failures. |

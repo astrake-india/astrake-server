@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { defineLumoraConfig, resolveLumoraConfig } from "../src/config";
+import { defineAstrakeConfig, resolveAstrakeConfig } from "../src/config";
 
-describe("resolveLumoraConfig", () => {
+describe("resolveAstrakeConfig", () => {
   test("fills defaults and keeps typed config", () => {
-    const config = resolveLumoraConfig(
-      defineLumoraConfig({
+    const config = resolveAstrakeConfig(
+      defineAstrakeConfig({
         name: "demo",
         mode: "development",
         api: { base: "/api", version: "v1" },
@@ -21,7 +21,7 @@ describe("resolveLumoraConfig", () => {
 
   test("rejects production without auth", () => {
     expect(() =>
-      resolveLumoraConfig(
+      resolveAstrakeConfig(
         {
           name: "demo",
           mode: "production",
@@ -37,7 +37,7 @@ describe("resolveLumoraConfig", () => {
 
   describe("LP-03 blockDestructive", () => {
     test("production without explicit blockDestructive defaults to true", () => {
-      const config = resolveLumoraConfig(
+      const config = resolveAstrakeConfig(
         {
           name: "demo",
           mode: "production",
@@ -52,7 +52,7 @@ describe("resolveLumoraConfig", () => {
     });
 
     test("production with explicit blockDestructive overrides default", () => {
-      const config = resolveLumoraConfig(
+      const config = resolveAstrakeConfig(
         {
           name: "demo",
           mode: "production",
@@ -68,7 +68,7 @@ describe("resolveLumoraConfig", () => {
     });
 
     test("development without explicit blockDestructive defaults to false", () => {
-      const config = resolveLumoraConfig(
+      const config = resolveAstrakeConfig(
         {
           name: "demo",
           mode: "development",

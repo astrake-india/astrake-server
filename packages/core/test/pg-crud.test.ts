@@ -1,11 +1,11 @@
 import { describe, expect, test, beforeAll, afterAll } from "bun:test";
-import { LumoraEventEmitter } from "../src/events";
-import { LumoraDatabase } from "../src/db";
+import { AstrakeEventEmitter } from "../src/events";
+import { AstrakeDatabase } from "../src/db";
 import pgConfig from "./pg.config";
 import type { DefineResourceResult } from "../src/types";
 
 describe("PostgreSQL CRUD", () => {
-  let db: LumoraDatabase;
+  let db: AstrakeDatabase;
   const resource: DefineResourceResult = {
     kind: "resource",
     resource: "pg_crud_test",
@@ -18,10 +18,10 @@ describe("PostgreSQL CRUD", () => {
   };
 
   beforeAll(async () => {
-    db = new LumoraDatabase(pgConfig.database as any, new LumoraEventEmitter());
+    db = new AstrakeDatabase(pgConfig.database as any, new AstrakeEventEmitter());
     await db.connect();
-    await db.sql.unsafe(`CREATE SCHEMA IF NOT EXISTS "lumora_test_schema"`);
-    await db.sql.unsafe(`DROP TABLE IF EXISTS "lumora_test_schema"."pg_crud_test"`);
+    await db.sql.unsafe(`CREATE SCHEMA IF NOT EXISTS "astrake_test_schema"`);
+    await db.sql.unsafe(`DROP TABLE IF EXISTS "astrake_test_schema"."pg_crud_test"`);
     await db.ensureResource(resource);
   });
 

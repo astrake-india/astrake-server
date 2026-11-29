@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { initLumora } from "../src/runtime";
+import { initAstrakeServer } from "../src/runtime";
 
 // Permissions tests use inline resources (config.resources) to avoid
 // Bun ESM module cache collisions when test files run in parallel.
@@ -8,7 +8,7 @@ async function makeApp(
   resource: object,
   authMode: "disabled" | "production-static" = "disabled"
 ) {
-  const lumora = await initLumora({
+  const server = await initAstrakeServer({
     name: "fixture",
     mode: authMode === "disabled" ? "development" : "production",
     api: { base: "/api", version: "v1" },
@@ -20,31 +20,31 @@ async function makeApp(
   });
 
   const resourceName = (resource as any).resource as string;
-  return { lumora, path: `/api/v1/${resourceName}` };
+  return { server, path: `/api/v1/${resourceName}` };
 }
 
 describe("Permission Hooks", () => {
   test("No permissions config -> all methods pass through", async () => {
-    const { lumora, path: base } = await makeApp({
+    const { server, path: base } = await makeApp({
       resource: "noperms",
       fields: { title: { type: "string", required: true } }
     });
 
-    const createRes = await lumora.app.request(base, {
+    const createRes = await server.app.request(base, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ title: "Hello" })
     });
     expect(createRes.status).toBe(201);
 
-    const listRes = await lumora.app.request(base);
+    const listRes = await server.app.request(base);
     expect(listRes.status).toBe(200);
 
-    await lumora.close();
+    await server.close();
   });
 
   test("allow() returning true proceeds", async () => {
-    const { lumora, path: base } = await makeApp({
+    const { server, path: base } = await makeApp({
       resource: "allowtrue",
       fields: { title: { type: "string", required: true } },
       permissions: {
@@ -52,18 +52,18 @@ describe("Permission Hooks", () => {
       }
     });
 
-    const createRes = await lumora.app.request(base, {
+    const createRes = await server.app.request(base, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ title: "Hello" })
     });
     expect(createRes.status).toBe(201);
 
-    await lumora.close();
+    await server.close();
   });
 
   test("allow() returning false returns 403", async () => {
-    const { lumora, path: base } = await makeApp({
+    const { server, path: base } = await makeApp({
       resource: "denyall",
       fields: { title: { type: "string", required: true } },
       permissions: {
@@ -71,7 +71,7 @@ describe("Permission Hooks", () => {
       }
     });
 
-    const createRes = await lumora.app.request(base, {
+    const createRes = await server.app.request(base, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ title: "Hello" })
@@ -81,13 +81,13 @@ describe("Permission Hooks", () => {
     expect(body.ok).toBe(false);
     expect(body.error).toBe("Forbidden");
 
-    await lumora.close();
+    await server.close();
   });
 });
 
 describe("Declarative roles shorthand", () => {
   test("user without matching role gets 403", async () => {
-    const { lumora, path: base } = await makeApp(
+    const { server, path: base } = await makeApp(
       {
         resource: "rolesdeny",
         fields: { title: { type: "string", required: true } },
@@ -99,7 +99,7 @@ describe("Declarative roles shorthand", () => {
     );
 
     // Static auth doesn't provide roles[], so roles check should reject
-    const createRes = await lumora.app.request(base, {
+    const createRes = await server.app.request(base, {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -108,16 +108,16 @@ describe("Declarative roles shorthand", () => {
       body: JSON.stringify({ title: "Hello" })
     });
     expect(createRes.status).toBe(403);
-    await lumora.close();
+    await server.close();
   });
 
   test("methods without roles config pass through", async () => {
-    const { lumora, path: base } = await makeApp({
+    const { server, path: base } = await makeApp({
       resource: "rolesnoop",
       fields: { title: { type: "string", required: true } }
     });
-    const listRes = await lumora.app.request(base);
+    const listRes = await server.app.request(base);
     expect(listRes.status).toBe(200);
-    await lumora.close();
+    await server.close();
   });
 });

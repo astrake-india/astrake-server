@@ -1,62 +1,66 @@
-# @astrake/lumora-server (Full Agentic Reference & v0.9.0 Migration Guide)
+# @astrake/server — Complete Agentic Reference (`v1.0.0`)
 
-This document contains the complete, code-audited specification for generating, maintaining, and migrating parent applications built on `@astrake/lumora-server` **v0.9.0**.
+> **100% Code-Verified Reference.** Every type, signature, route, header, SQL table, and runtime behavior in this document is verified directly against `packages/core/src/*` in `@astrake/server@1.0.0`.
+
+- **Package:** `@astrake/server`
+- **Repository:** https://github.com/astrake-india/astrake-server
+- **npm:** https://www.npmjs.com/package/@astrake/server
+- **Documentation:** https://astrake.com/developers/astrake-server/
+- **Runtime:** Bun `1.3.14+`, Hono `^4.9.7`, `@hono/zod-openapi` `^1.6.3`, Zod `^4.6.7`, Nodemailer `^10.0.9`, TypeScript `^5.9.3`
 
 ---
 
-## 1. Complete Configuration Signature (`lumora.config.ts`)
+## 1. CLI & Public Exports
+
+### CLI Commands (`astrake-server`)
+Binary `astrake-server` maps to `dist/bin/init.js` (`packages/core/bin/init.ts`). Run from the directory containing `astrake.config.ts`:
+- `bunx @astrake/server init` (or `astrake-server init`): Interactive wizard scaffolding `package.json`, `astrake.config.ts`, `src/index.ts`, resource file, `migrations/`, `.cursorrules`, `llms.txt`, and `ASTRAKE_SETUP.md` (supports SQLite, MySQL, PostgreSQL).
+- `bunx astrake-server migrate`: Apply all pending `*.sql` migrations.
+- `bunx astrake-server migrate --status`: Print applied and pending migrations (exits with code `1` if pending migrations exist).
+- `bunx astrake-server migrate --dry-run`: Print pending migration SQL without executing.
+- `bunx astrake-server sfe-prep`: Bundle `*.sql` files into `migrations/_migrations_embedded.ts` (`export const embeddedFiles`) for Single File Executable builds.
+
+### Public Export Map (`packages/core/src/index.ts`)
+
+| Category | Exports |
+|---|---|
+| **Config & Resources** | `defineAstrakeConfig`, `loadAstrakeConfig`, `resolveAstrakeConfig`, `validateAuth`, `defineResource`, `normalizeResourcePath` |
+| **Runtime & Audit** | `initAstrakeServer`, `logAudit`, `createModuleContext`, `AstrakeHttpError`, `AstrakeDuplicateError`, `AstrakeEventEmitter`, `AstrakeLogger` |
+| **Database & Backup** | `AstrakeDatabase`, `canonicalJson`, `type MigrationRecord`, `AstrakeMigrationEngine`, `backupSqliteDatabase`, `restoreSqliteBackup` |
+| **Auth & JWT** | `signAstrakeJwt`, `rotateAstrakeTokens`, `verifyJwtToken`, `verifyAstrakeJwt`, `resolveAuthFromContext` |
+| **Governance, Validation & Rate Limit** | `requireAuth`, `requireRole`, `getPrincipal`, `requirePolicy`, `enforceSoD`, `requireThreshold`, `requireTimeWindow`, `idempotency`, `MemoryIdempotencyStore`, `validate`, `rateLimit`, `MemoryRateLimitStore`, `DatabaseRateLimitStore` |
+| **OpenAPI & Zod** | `OpenAPIHono`, `createRoute`, `z` (re-exported from `@hono/zod-openapi`) |
+| **Services & Utilities** | `createAIService`, `createEmailService`, `createQueryExecutor`, `startScheduler`, `AstrakeRealtimeHub`, `exportToCsv`, `getCsvFilename`, `hasFileFields`, `handleFileUpload`, `serveUploadedFile`, `parsePagination`, `paginated`, `detectExistingBunApp`, `runInitWizard`, `scaffoldAstrakeProject` |
+| **Core Types** | `AstrakeConfig`, `AstrakeServerConfig`, `ResolvedAstrakeConfig`, `AstrakeAuthConfig`, `AstrakeDatabaseConfig`, `AstrakeScheduledTask`, `AstrakeMigrationsConfig`, `AstrakeAIConfig`, `AstrakeEmailConfig`, `AstrakeInstance`, `AstrakeHonoVariables`, `AstrakeModuleContext`, `AstrakePrincipal`, `AstrakeEnvelope`, `ResourceSchema`, `DefineResourceResult`, `AuditLogOpts`, `AuditLogRecord`, `AuditChainVerifyResult` |
+
+---
+
+## 2. Configuration Contracts (`packages/core/src/types.ts`, `ai.ts`, `email.ts`)
 
 ```typescript
 import type { Context } from "hono";
+import type { AstrakeDatabase, AstrakeLogger } from "@astrake/server";
+
+export type AstrakeMode = "development" | "production" | "test";
 
 export interface SqlitePragmasConfig {
-  journalMode?: "WAL" | "DELETE" | "TRUNCATE" | "PERSIST" | "MEMORY" | "OFF"; // default: "WAL" ("MEMORY" for :memory:)
-  busyTimeoutMs?: number;       // default: 5000
-  synchronous?: "OFF" | "NORMAL" | "FULL" | "EXTRA"; // default: "NORMAL"
-  foreignKeys?: boolean;        // default: true
-  cacheSizeKb?: number;         // default: -64000 (~64MB)
+  /** Default: "WAL" (or "MEMORY" for :memory: / mode=memory) */
+  journalMode?: "WAL" | "DELETE" | "TRUNCATE" | "PERSIST" | "MEMORY" | "OFF";
+  /** Default: 5000 */
+  busyTimeoutMs?: number;
+  /** Default: "NORMAL" */
+  synchronous?: "OFF" | "NORMAL" | "FULL" | "EXTRA";
+  /** Default: true */
+  foreignKeys?: boolean;
+  /** Default: -64000 */
+  cacheSizeKb?: number;
 }
 
-export interface JwtClaimMapping {
-  subject?: string;   // default: "sub"
-  roles?: string;     // default: "roles" (accepts string[] or single string)
-  tenantId?: string;  // default: "tenant_id"
-  scopes?: string[];  // e.g. ["companyId", "branchId", "projectId"]
-}
-
-export type LumoraAuthConfig = {
-  protectedPaths?: string[];
-  publicPaths?: string[];
-  customClaims?: string[];
-  afterVerify?: (ctx: {
-    claims: Record<string, unknown>;
-    token: string;
-    db: LumoraDatabase;
-    c: Context;
-  }) => Promise<boolean> | boolean;
-} & (
-  | { mode: "disabled" } // Allowed in development/test ONLY; throws in production
-  | { mode: "static"; token: string; header?: string }
-  | {
-      mode: "jwt";
-      secret: string;
-      refreshSecret?: string;
-      issuer?: string;
-      audience?: string;
-      clockSkewSeconds?: number;
-      claimMapping?: JwtClaimMapping;
-    }
-  | {
-      mode: "custom";
-      verify: (c: Context) => Promise<LumoraAuthResult | null> | LumoraAuthResult | null;
-    }
-);
-
-export type LumoraDatabaseConfig =
+export type AstrakeDatabaseConfig =
   | {
       client: "sqlite";
       url: string;
-      autoBackup?: boolean;
+      autoBackup?: boolean; // default: true in production, false otherwise
       maxRetainedBackups?: number;
       pragmas?: SqlitePragmasConfig;
       auditHashChain?: boolean;
@@ -86,250 +90,289 @@ export type LumoraDatabaseConfig =
       statementTimeoutMs?: number;
     };
 
-export interface LumoraConfig {
-  name?: string;
-  mode?: "development" | "production" | "test";
-  server?: { host?: string; port?: number };
+export interface JwtClaimMapping {
+  subject?: string;   // default: "sub"
+  roles?: string;     // default: "roles" (accepts string[] or single string)
+  tenantId?: string;  // default: "tenant_id"
+  scopes?: string[];  // additional claim keys copied into AstrakeAuthResult.scope
+}
+
+export type AstrakeAuthConfig = {
+  protectedPaths?: string[];
+  publicPaths?: string[];
+} & (
+  | { mode: "disabled" } // Throws in production; allowed only in development/test
+  | { mode: "static"; token: string; header?: string }
+  | {
+      mode: "custom";
+      verify: (c: Context) => Promise<AstrakeAuthResult | null | undefined> | AstrakeAuthResult | null | undefined;
+      afterVerify?: (auth: AstrakeAuthResult, c: Context) => Promise<Response | void> | Response | void;
+    }
+  | {
+      mode: "jwt";
+      secret: string;
+      refreshSecret?: string;
+      issuer?: string;
+      audience?: string;
+      clockSkewSeconds?: number;
+      claimMapping?: JwtClaimMapping;
+      customClaims?: { fields: string[] };
+      afterVerify?: (auth: AstrakeAuthResult, c: Context) => Promise<Response | void> | Response | void;
+    }
+);
+
+export type AstrakeAIConfig =
+  | {
+      source: "static";
+      provider: "gemini" | "openai" | "anthropic" | "kilo" | "custom";
+      apiKey: string;
+      baseUrl?: string;
+      model?: string;
+      tokenTracking?: boolean;
+      costPerInputToken?: number;
+      costPerOutputToken?: number;
+    }
+  | {
+      source: "db";
+      table: string;
+      keyColumn?: string;   // default: "key"
+      valueColumn?: string; // default: "value"
+    };
+
+export type AstrakeEmailConfig =
+  | {
+      source: "static";
+      host: string;
+      port: number;
+      secure: boolean;
+      user: string;
+      pass: string;
+      fromName: string;
+      fromEmail: string;
+    }
+  | {
+      source: "db";
+      table: string;
+      keyColumn: string;
+      valueColumn: string;
+    };
+
+export interface AstrakeScheduledTask {
+  name: string;
+  cron: string; // 5-field cron expression for Bun.cron
+  log?: boolean;
+  handler: (ctx: { database: AstrakeDatabase; logger: AstrakeLogger }) => Promise<void>;
+  onError?: (err: unknown, ctx: { database: AstrakeDatabase; logger: AstrakeLogger }) => Promise<void> | void;
+  retries?: number;    // default: 0
+  retryDelay?: string; // e.g. "30s", "2m", "1h", "500ms"
+  enabled?: boolean;   // default: true
+}
+
+export interface AstrakeMigrationsConfig {
+  dir?: string;                        // default: "migrations"
+  mode?: "auto" | "strict" | "off";    // default: dev="auto", prod="strict", test="off"
+  allowDowngrade?: boolean;            // default: false
+  blockDestructive?: boolean;          // default: true in production, false otherwise
+  embeddedFiles?: Record<string, string>;
+}
+
+export interface AstrakeConfig {
+  name: string;
+  mode: AstrakeMode;
+  server?: { port?: number };          // default port: 3000
   api: { base: string; version: string };
-  routes?: { dir?: string };
-  resources?: DefineResourceResult[];
-  auth?: LumoraAuthConfig;
-  database: LumoraDatabaseConfig;
-  docs?: { enabled?: boolean; path?: string; openApiPath?: string };
+  auth: AstrakeAuthConfig;
+  database: AstrakeDatabaseConfig;
+  routes?: { dir: string };
+  resources?: DefineResourceResult[];  // inline resources (alternative to routes.dir)
+  docs?: {
+    enabled?: boolean;                 // default: mode !== "production"
+    path?: string;                     // default: "/__astrake/docs"
+    openApiPath?: string;              // default: "/__astrake/openapi.json"
+  };
   realtime?: {
-    enabled?: boolean;          // default: false
-    sseSuffix?: string;         // default: "events"
-    websocketSuffix?: string;   // default: "ws"
-    heartbeatIntervalMs?: number; // default: 25000 (0 to disable)
-    maxReplayBuffer?: number;   // default: 100
+    enabled?: boolean;                 // default: false
+    sseSuffix?: string;                // default: "events"
+    websocketSuffix?: string;          // default: "ws"
+    heartbeatIntervalMs?: number;      // default: 25000 (0 disables)
+    maxReplayBuffer?: number;          // default: 100
   };
-  logging?: { level?: "silent" | "minimal" | "verbose" };
-  upload?: { dir: string; maxFileSizeMb?: number; serveAt?: string };
-  email?: LumoraEmailConfig;
-  ai?: LumoraAIConfig;
-  schedule?: LumoraScheduledTask[];
-  migrations?: {
-    dir?: string;
-    mode?: "auto" | "strict" | "off";
-    blockDestructive?: boolean; // default: true in production (blocks DROP TABLE, DROP COLUMN, TRUNCATE, DELETE FROM)
-    allowDowngrade?: boolean;   // default: false in production
-    embeddedFiles?: Record<string, string>;
-  };
-  auditHashChain?: boolean;
-  rateLimit?: {
-    enabled?: boolean;
-    windowMs?: number;
-    max?: number;
-    store?: "memory" | "database";
+  admin?: { enabled?: boolean; path?: string };
+  email?: AstrakeEmailConfig;
+  ai?: AstrakeAIConfig;
+  logging?: { level?: "silent" | "minimal" | "verbose" }; // dev="verbose", prod="minimal", test="silent"
+  cors?: {
+    origin?: string | string[];        // dev="*", prod=""
+    methods?: string[];
+    headers?: string[];
+    credentials?: boolean;
+    allowHeaders?: string[];
+    allowMethods?: string[];
+    exposeHeaders?: string[];
+    maxAge?: number;
+    passthrough?: boolean;
   };
   multiTenancy?: {
-    enabled?: boolean;
-    tenantIdField?: string;
+    enabled?: boolean;                 // default: false
+    tenantIdField?: string;            // default: "tenant_id"
+  };
+  upload?: {
+    dir: string;
+    serveAt?: string;                  // default: "/__astrake/uploads"
+  };
+  schedule?: AstrakeScheduledTask[];
+  migrations?: AstrakeMigrationsConfig;
+  auditHashChain?: boolean;
+  rateLimit?: {
+    enabled?: boolean;                 // default: false
+    windowMs?: number;                 // default: 60000
+    max?: number;                      // default: 100
+    store?: "memory" | "database";     // default: "memory"
   };
 }
 ```
 
 ---
 
-## 2. Complete Resource Definition Options (`defineResource`)
+## 3. Resource Definition Contract (`defineResource`)
 
 ```typescript
-export interface DefineResourceInput {
+export type FieldType = "string" | "number" | "boolean" | "json" | "datetime" | "file" | "file[]";
+export type ResourceMethod = "GET_LIST" | "GET_ONE" | "POST" | "PUT" | "PATCH" | "DELETE";
+
+export interface FileFieldOptions {
+  accept?: string[];  // e.g. ["image/*", ".pdf", "application/pdf"]
+  maxSize?: string;   // e.g. "10MB" (supports B, KB, MB, GB)
+  maxCount?: number;  // max files for file[]
+}
+
+export interface ResourceField {
+  type: FieldType;
+  required?: boolean;
+  description?: string;
+  filterable?: boolean;
+  sortable?: boolean;
+  searchable?: boolean;
+  default?: unknown;
+  hidden?: boolean;     // excluded from SQL SELECT & normalized responses
+  readOnly?: boolean;   // skipped in POST/PUT/PATCH payload validation
+  unique?: boolean;     // creates UNIQUE INDEX in ensureResource()
+  indexed?: boolean;    // creates INDEX in ensureResource()
+  visibleTo?: string[]; // role-based response field redaction ("super-admin" bypasses)
+  fileOptions?: FileFieldOptions;
+}
+
+export interface ResourceSchema<TFields extends Record<string, ResourceField> = Record<string, ResourceField>> {
   resource: string;
   table?: string;
-  fields: Record<string, {
-    type: "string" | "number" | "boolean" | "uuid" | "date" | "json" | "file" | "file[]";
-    required?: boolean;
-    default?: unknown;
-    searchable?: boolean; // enables ?search=
-    filterable?: boolean; // enables ?field= and __gt, __lt, __in, __neq, __like, __ilike
-    sortable?: boolean;   // enables ?sort=field or ?sort=-field
-    unique?: boolean;
-    accept?: string[];    // for file / file[]
-    maxSize?: string;     // e.g. "10MB"
-    visibleTo?: string[]; // RBAC field-level redaction
-    hidden?: boolean;     // excluded from SQL SELECT and GET responses
-    readOnly?: boolean;   // stripped from POST/PUT/PATCH payloads
-  }>;
-  auth?: "inherit" | "public" | "protected";
-  readOnly?: boolean;
-  immutable?: boolean;
-  excludeFields?: string[]; // omitted from SQL SELECT projection in list()
-  updateMethod?: "PUT" | "PATCH" | "both";
-  rateLimit?: { disabled?: boolean; windowMs?: number; max?: number };
-  audit?: boolean | { enabled?: boolean; hashChain?: boolean };
+  fields: TFields;
+  excludeFields?: string[];
+  auth?: { mode?: "inherit" | "public" | "protected" };
   query?: {
-    searchable?: string[];
     filterable?: string[];
     sortable?: string[];
-    defaultSort?: string;
-    defaultPageSize?: number;
-    maxPageSize?: number;
+    searchable?: string[];
+    defaultPageSize?: number; // default: 20
+    maxPageSize?: number;     // default: 100
+  };
+  hooks?: {
+    beforeCreate?(ctx: ResourceHookContext<TFields>): Promise<Record<string, unknown>> | Record<string, unknown>;
+    afterCreate?(record: Record<string, unknown>): Promise<void> | void;
+    beforeUpdate?(ctx: ResourceHookContext<TFields>): Promise<Record<string, unknown>> | Record<string, unknown>;
+    afterUpdate?(record: Record<string, unknown>): Promise<void> | void;
+    beforeDelete?(ctx: ResourceHookContext<TFields>): Promise<void> | void;
+    afterDelete?(record: Record<string, unknown>): Promise<void> | void;
+  };
+  meta?: {
+    title?: string;
+    description?: string;
+    group?: string;
+    admin?: { hidden?: boolean; icon?: string };
+  };
+  permissions?: {
+    roles?: string[]; // flat string[] ("super-admin" always passes)
+    allow?: (auth: AstrakeAuthResult, method: ResourceMethod) => boolean | Promise<boolean>;
+    allowRecord?: (auth: AstrakeAuthResult, record: Record<string, unknown>) => boolean | Promise<boolean>;
+    scope?: { field: string }; // enforced across GET list/detail, export, POST, /bulk, PUT/PATCH, DELETE
+  };
+  audit?: boolean | { hashChain?: boolean };
+  readOnly?: boolean;   // blocks POST, POST /bulk, PUT, PATCH, DELETE (405)
+  immutable?: boolean;  // blocks PUT, PATCH, DELETE, and bulk update/delete (405)
+  rateLimit?: {
+    max?: number;
+    windowMs?: number;
+    disabled?: boolean;
   };
   computed?: Record<string, {
-    type: "string" | "number" | "boolean" | "json";
-    resolve: (record: Record<string, unknown>, ctx: { auth?: LumoraAuthResult; database: LumoraDatabase }) => Promise<unknown> | unknown;
+    type?: FieldType;
+    description?: string;
+    resolve: (record: Record<string, unknown>, ctx: { auth?: AstrakeAuthResult; database: AstrakeDatabase }) => Promise<unknown> | unknown;
   }>;
   relations?: Record<string, {
     resource: string;
-    type: "belongsTo" | "hasMany";
     foreignKey: string;
+    type: "belongsTo" | "hasMany";
+    matchOn?: string; // default: "id"
   }>;
-  export?: { csv?: boolean | { maxRows?: number } };
-  permissions?: {
-    roles?: Partial<Record<"GET" | "GET_ONE" | "POST" | "PUT" | "PATCH" | "DELETE" | "BULK" | "EXPORT", string[]>>;
-    scope?: { field: string; claimKey?: string; allowUnscopedForRoles?: string[] };
-    allow?: (ctx: PermissionContext) => Promise<boolean> | boolean;
-    /** Enforced on GET /:id, PUT /:id, PATCH /:id, and DELETE /:id */
-    allowRecord?: (auth: LumoraAuthResult, record: Record<string, unknown>) => Promise<boolean> | boolean;
+  bulk?: { transactional?: boolean }; // default: true
+  export?: {
+    csv?: boolean | { columns?: string[]; filename?: string; maxRows?: number };
   };
-  hooks?: {
-    beforeCreate?: (ctx: ResourceHookContext) => Promise<Record<string, unknown>> | Record<string, unknown>;
-    afterCreate?: (record: Record<string, unknown>) => Promise<void> | void;
-    beforeUpdate?: (ctx: ResourceHookContext) => Promise<Record<string, unknown>> | Record<string, unknown>;
-    afterUpdate?: (record: Record<string, unknown>) => Promise<void> | void;
-    beforeDelete?: (ctx: ResourceHookContext) => Promise<void> | void;
-    afterDelete?: (record: Record<string, unknown>) => Promise<void> | void;
-  };
-  meta?: { label?: string; description?: string; icon?: string; group?: string };
+  updateMethod?: "put" | "patch" | "both"; // default: "both"
 }
 ```
 
 ---
 
-## 3. Enterprise Capabilities in `v0.9.0` (`RFC-01` through `RFC-10`)
+## 4. HTTP Endpoints, Query DSL & Events
 
-### RFC-01: Custom Auth, Dual-Token Rotation & Multi-Axis Claim Mapping
-- **Custom Auth in Production:** Use `auth: { mode: "custom", verify: async (c) => ({ subject: "u1", strategy: "custom", token: "...", roles: ["admin"], scope: { tenant_id: "t1" } }) }` when your parent app uses session/TOTP/OAuth verification. Note: `auth: { mode: "disabled" }` is strictly blocked in `production`.
-- **JWT Claim Mapping:** Map custom JWT payload keys into `LumoraAuthResult` without rewriting tokens:
-  ```typescript
-  auth: {
-    mode: "jwt",
-    secret: process.env.JWT_SECRET!,
-    refreshSecret: process.env.JWT_REFRESH_SECRET,
-    claimMapping: {
-      subject: "userId",
-      roles: "role",
-      tenantId: "companyId",
-      scopes: ["companyId", "branchId", "verticalId"]
-    }
-  }
-  ```
-- **Token Signing & Refresh Rotation Helpers:**
-  ```typescript
-  import { signLumoraJwt, rotateLumoraTokens } from "@astrake/lumora-server";
+### System Routes
+| Method & Path | Behavior |
+|---|---|
+| `GET /health` and `GET /__astrake/health` | Executes `SELECT 1`; returns `200` (`status: "healthy"`) or `503` (`status: "degraded"`). |
+| `GET /__astrake/metrics` | Returns JSON telemetry or Prometheus text format (`astrake_requests_total`, `astrake_errors_total`, `astrake_request_duration_ms_sum`, `astrake_uptime_seconds`, `astrake_http_responses_total`) when `?format=prometheus` or `Accept: text/plain`. |
+| `GET /__astrake/openapi.json` | Serves merged OpenAPI 3.1.0 JSON when `docs.enabled === true`. |
+| `GET /__astrake/docs` | Serves HTML API docs viewer when `docs.enabled === true`. |
+| `GET {upload.serveAt ?? "/__astrake/uploads"}/:filename` | Serves uploaded files with `Content-Security-Policy: sandbox; default-src 'none'`, `X-Content-Type-Options: nosniff`, and `Content-Disposition: attachment`. |
 
-  const accessToken = await signLumoraJwt({ sub: "u1", roles: ["admin"] }, secret, { expiresInSeconds: 900 });
-  const refreshToken = await signLumoraJwt({ sub: "u1", token_use: "refresh" }, refreshSecret, { expiresInSeconds: 604800 });
-  const rotated = await rotateLumoraTokens(refreshToken, { secret, refreshSecret });
-  ```
+### Generated Resource Routes (`prefix = /{api.base}/{api.version}/{resource}`)
+- `GET {prefix}`: Paginated list (`?page=&pageSize=&limit=&sort=&search=&cursor=&include=&since=`).
+- `POST {prefix}`: Create record (`application/json` or `multipart/form-data`). Enforces `permissions.scope`.
+- `POST {prefix}/bulk`: Bulk `{ operation: "create" | "update" | "delete", records: [...] }`. Enforces `readOnly`, `immutable`, method permissions (`POST`/`PUT`/`DELETE`), `scope`, `allowRecord`, `writeAudit`, and emits `resource:{name}:after*` events.
+- `GET {prefix}/export/csv`: Mounted when `export.csv` is enabled; enforces `scope` and `visibleTo` role redaction.
+- `GET {prefix}/:id`: Fetch single record (`?include=`), enforcing `scope` and `allowRecord`.
+- `PUT {prefix}/:id` / `PATCH {prefix}/:id`: Enforces `scope`, `allowRecord`, and `404` check before `beforeUpdate`.
+- `DELETE {prefix}/:id`: Enforces `scope`, `allowRecord`, and `beforeDelete`.
+- `GET {prefix}/{sseSuffix}` & `GET {prefix}/{websocketSuffix}`: Opt-in (`realtime.enabled: true`); enforces full `authorize()` (including `static`, `custom`, `jwt` + `afterVerify`) and `checkPermission(resource, "GET_LIST", auth)`.
 
-### RFC-02 & RFC-03: Enterprise SQLite Pragmas, Atomic `VACUUM INTO` Backups & Migration Guards
-- **Automatic SQLite Pragmas:** File-based SQLite databases automatically apply `PRAGMA journal_mode = WAL`, `PRAGMA busy_timeout = 5000`, `PRAGMA synchronous = NORMAL`, `PRAGMA foreign_keys = ON`, and `PRAGMA cache_size = -64000` on `connect()`, and run `PRAGMA wal_checkpoint(TRUNCATE)` on `close()`.
-- **Atomic Pre-Migration Backup & Auto-Restore:** When `database.autoBackup: true` is enabled on SQLite, Lumora executes `VACUUM INTO` (falling back to file + `-wal`/`-shm` copy), prunes older backups via `maxRetainedBackups`, and automatically restores the pre-migration backup if any pending migration fails.
-- **Migration Checksum & Destructive Guards:** `migrations.status()` verifies SHA-256 checksums for all applied migrations even when `pending.length === 0`. `blockDestructive: true` blocks `DROP TABLE`, `DROP COLUMN`, `TRUNCATE`, and `DELETE FROM`.
-
-### RFC-04: Global Rate Limit Inheritance & Security Headers
-- Sub-routers mounted via `lumora.mountModule(prefix, router, options)` automatically inherit global `config.rateLimit` when `config.rateLimit.enabled` is `true` (opt out per module with `{ rateLimit: false }` or `{ rateLimit: { disabled: true } }`).
-- Rate-limited endpoints emit `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, and `Retry-After` (on `429`).
-- All responses include `X-Request-Id`, `X-Content-Type-Options: nosniff`, and `X-Frame-Options: DENY`.
-
-### RFC-05: Cryptographic SHA-256 Hash-Chained Audit Ledger
-- Enable globally (`auditHashChain: true` or `database.auditHashChain: true`), per resource (`audit: { hashChain: true }`), or per module (`mountModule(..., { audit: { hashChain: true } })`).
-- Each `_audit_logs` record uses a monotonic UUIDv7 `id`, canonical sorted-key JSON (`canonicalJson`), `tenant_id`, `previous_hash` (`"GENESIS"` for the first entry in a tenant chain), and `chained_hash`.
-- Verify integrity at any time:
-  ```typescript
-  const result = await lumora.database.verifyAuditChain("tenant-1");
-  // { valid: true, checkedCount: 42 } or { valid: false, checkedCount: 12, brokenAtId: "...", expectedHash: "...", actualHash: "..." }
-  ```
-
-### RFC-06: Tenant-Isolated Realtime Channels, SSE Heartbeats & `Last-Event-ID` Replay
-- Publish tenant-scoped events: `lumora.realtime.publishToTenant(tenantId, topic, payload)`.
-- Create tenant-scoped SSE streams: `await lumora.realtime.createTenantSseResponse(tenantId, topic, c, options)`.
-- Resource SSE (`/{resource}/events`) and WebSocket (`/{resource}/ws`) streams automatically isolate events by the subscriber's `tenantId` and `permissions.scope`.
-- SSE connections emit `: ping\n\n` every `heartbeatIntervalMs` (default `25000ms`) and replay missed events from the ring buffer (`maxReplayBuffer`, default `100`) when `Last-Event-ID` header or `?lastEventId=` is supplied.
-
-### RFC-07: Sub-Router OpenAPI 3.1.0 Introspection (`@hono/zod-openapi`)
-- `@astrake/lumora-server` re-exports `OpenAPIHono`, `createRoute`, and `z` from `@hono/zod-openapi`.
-- `lumora.mountModule(prefix, router, options)` automatically merges both `OpenAPIHono` specifications (`getOpenAPI31Document`) and standard Hono `router.routes` into `/__lumora/openapi.json`.
-- `c.var.ok()`, `c.var.list()`, and `c.var.created()` return `Response & TypedResponse<...>`, so they typecheck directly inside `OpenAPIHono.openapi(route, (c) => c.var.ok(...))`.
-
-### RFC-08: Composable Governance Middlewares
-```typescript
-import {
-  OpenAPIHono,
-  requirePolicy,
-  enforceSoD,
-  requireThreshold,
-  requireTimeWindow,
-  type LumoraHonoVariables
-} from "@astrake/lumora-server";
-
-const router = new OpenAPIHono<{ Variables: LumoraHonoVariables }>();
-
-router.post(
-  "/vouchers/:id/approve",
-  requireTimeWindow(async (c) => ({ open: true })),
-  enforceSoD(async (c) => c.req.header("x-creator-id")),
-  requireThreshold({
-    getValue: async (c) => Number(c.req.header("x-amount") ?? 0),
-    tiers: [
-      { maxAmount: 10_000, roles: ["manager"] },
-      { maxAmount: 100_000, roles: ["director", "cfo"] }
-    ]
-  }),
-  requirePolicy((principal) => principal.subject !== "suspended"),
-  (c) => c.var.ok({ approved: true })
-);
-```
-
-### RFC-09: Delta Sync (`?since=`) & Idempotency Middleware
-- **Delta Sync:** `GET /{base}/{version}/{resource}?since=2026-10-18T00:00:00.000Z` filters `updated_at >= since`. `id`, `created_at`/`createdAt`, and `updated_at`/`updatedAt` are always filterable and sortable.
-- **Idempotency Middleware:**
-  ```typescript
-  import { idempotency } from "@astrake/lumora-server";
-
-  router.post("/payments", idempotency({ store: "database", required: true, ttlMs: 86_400_000 }), async (c) => {
-    return c.var.created({ paymentId: "pay_123" });
-  });
-  ```
-  Replays with the same `Idempotency-Key` and identical payload return the cached response with `X-Idempotency-Replayed: true`. Reusing a key with a different payload returns `409 IDEMPOTENCY_CONFLICT`.
-
-### RFC-10: Deep Readiness Probes, Prometheus Metrics & Graceful Shutdown
-- **`GET /health` & `GET /__lumora/health`:** Runs `SELECT 1` against the active database and returns `{ ok, status: "healthy" | "degraded", name, version, resources, uptimeSeconds, database: { status, client, latencyMs } }` with HTTP `200` (or `503` if DB is unreachable).
-- **`GET /__lumora/metrics`:** Returns JSON telemetry (`requestsTotal`, `errorsTotal`, `avgLatencyMs`, `statusCounts`, `uptimeSeconds`) or Prometheus text exposition format when `?format=prometheus` or `Accept: text/plain` is sent.
-- **Graceful Shutdown:** `await lumora.stop()` (or `await lumora.shutdown()`) runs `onShutdown` hooks, drains in-flight cron tasks, closes active SSE/WebSocket streams, runs `PRAGMA wal_checkpoint(TRUNCATE)` on SQLite, and closes the DB pool.
+### Query Filtering, Internal Tables & Events
+- Meta fields always filterable/sortable: `id`, `created_at` (`createdAt`), `updated_at` (`updatedAt`).
+- Delta sync: `?since=<ISO>` adds `updated_at > since`.
+- Filter operators (`field__op=value`): `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `in`, `nin`, `like`, `ilike`, `isnull`, `notnull`.
+- Internal DB tables: `_migrations`, `_audit_logs`, `_idempotency_keys`, `_ai_usage_log`, `_astrake_cron_log`, `_astrake_rate_limits`.
+- Event bus keys (`AstrakeEventMap`): `"lifecycle:init"`, `"lifecycle:ready"`, `"lifecycle:close"`, `"db:transaction:before"`, `"db:transaction:after"`, `"db:transaction:rollback"`, `"resource:create:before"`, `"resource:create:after"`, `"resource:update:before"`, `"resource:update:after"`, `"resource:delete:before"`, `"resource:delete:after"`, `"realtime:message"`, `` `resource:${name}:afterCreate` ``, `` `resource:${name}:afterUpdate` ``, `` `resource:${name}:afterDelete` ``.
 
 ---
 
-## 4. Parent Application Migration Guide (`v0.8.10` → `v0.9.0`)
+## 5. Runtime, Governance, Idempotency & Procedural Helpers
 
-When upgrading a parent application from `@astrake/lumora-server@0.8.x` to `v0.9.0`, review these **10 code-audited behavioral changes**:
+- **`AstrakeInstance`:** `app`, `fetch`, `websocket`, `config`, `events`, `realtime`, `docs`, `email?`, `ai?`, `database`, `scheduler?`, `query`, `resources`, `apiPrefix`, `mountModule(path, router, options?)`, `onShutdown(cb)`, `shutdown()`, `stop()`, `close()`.
+- **`AstrakeHonoVariables` (`c.var.*`):** `user` (`AstrakePrincipal`), `userRole`, `requestId`, `db` (tenant-scoped when `tenantId` is present), `logAudit`, `ok(data, meta?)`, `list(rows, meta)`, `created(data)`, `noContent()`, `fail(code, message, status, details?)`, `valid`.
+- **Middlewares:** `requireAuth()`, `requireRole(...roles)`, `getPrincipal(c)`, `requirePolicy(pred)`, `enforceSoD(resolveInitiator)`, `requireThreshold({ getValue, tiers })`, `requireTimeWindow(checkWindow)`, `idempotency({ header?, ttlMs?, store?, methods?, required? })`, `validate({ json?, query?, params? })`, `rateLimit({ limit, windowMs, keyFn?, store? })`.
+- **Auth Helpers:** `signAstrakeJwt()`, `rotateAstrakeTokens()`, `verifyJwtToken()`, `verifyAstrakeJwt()`, `resolveAuthFromContext()`.
+- **DB Helpers:** `database.page(fragment, { page, pageSize, sort?, sortAllowList? })`, `database.verifyAuditChain(tenantId?)`, `canonicalJson(value)`.
 
-1. **`mountModule()` Rate-Limit Inheritance (`runtime.ts:1233-1248`):**
-   - *Change:* Sub-routers mounted via `lumora.mountModule(path, router)` now automatically inherit global `config.rateLimit` when `config.rateLimit.enabled: true`.
-   - *Migration:* If a mounted sub-router should **not** be rate-limited when global rate limiting is enabled, pass `{ rateLimit: false }` or `{ rateLimit: { disabled: true } }` to `mountModule()`.
-2. **SQLite `PRAGMA foreign_keys = ON` & `WAL` by Default (`db.ts:360-377`):**
-   - *Change:* SQLite connections now enable `PRAGMA foreign_keys = ON` and `PRAGMA journal_mode = WAL` automatically.
-   - *Migration:* Ensure seed scripts and mutations insert parent rows before child rows, or opt out via `database: { client: "sqlite", url: "...", pragmas: { foreignKeys: false } }`.
-3. **`permissions.allowRecord` Enforcement & `PUT`/`PATCH` Existence Check (`runtime.ts:871-885, 942-951, 1077-1082`):**
-   - *Change:* `permissions.allowRecord(auth, record)` is now actively enforced on `GET /:id`, `PUT /:id`, `PATCH /:id`, and `DELETE /:id` (returning `403 Forbidden` when `false`). Also, `PUT`/`PATCH /:id` now checks record existence and returns `404` *before* running `hooks.beforeUpdate`.
-   - *Migration:* Verify any existing `allowRecord` callbacks return `true` for authorized actors.
-4. **`database.list()` Enforces `excludeFields`, `hidden`, and `multiTenancy` (`db.ts:219-228, 500-515`):**
-   - *Change:* `database.list()` no longer runs `SELECT *`; it projects only non-hidden, non-excluded columns and automatically appends `WHERE tenant_id = ...` when `multiTenancy.enabled` and `db.tenantId` are set.
-   - *Migration:* Remove any workarounds that manually stripped `excludeFields` after `database.list()`.
-5. **Migration Checksum Verification in `status()` & `TRUNCATE` Blocking (`migrations.ts:80-95, 139-143`):**
-   - *Change:* In `production` (`migrations.mode: "strict"`), `status()` now verifies SHA-256 checksums of all previously applied migrations even when `pending.length === 0`. `blockDestructive: true` now also blocks `TRUNCATE`.
-   - *Migration:* Never edit already-applied `.sql` migration files; always add a new numbered `.sql` file.
-6. **`GET /health` Executes Live DB `SELECT 1` Probe (`runtime.ts:1109-1137`):**
-   - *Change:* `GET /health` (and `/__lumora/health`) queries `SELECT 1` and returns HTTP `503` if the database connection is down or closed.
-   - *Migration:* In tests, call `GET /health` *before* calling `await lumora.close()`.
-7. **OpenAPI `/events` and `/ws` Paths Gated on `realtime.enabled` (`docs.ts:31-38`):**
-   - *Change:* `/__lumora/openapi.json` only includes `/{resource}/events` and `/{resource}/ws` when `realtime: { enabled: true }` is configured.
-8. **Realtime SSE `id:` Prefix & Tenant/Scope Isolation (`realtime.ts:90-155`):**
-   - *Change:* SSE frames now include `id: <seq>\n`, and resource SSE/WS streams filter out events from other tenants or scopes.
-9. **Default Security Headers (`runtime.ts:500-502`):**
-   - *Change:* Every response includes `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and `X-Request-Id`.
-   - *Migration:* If a custom route serves HTML intended for `<iframe>` embedding, overwrite `c.header("X-Frame-Options", "SAMEORIGIN")` in that route handler.
-10. **Reserved `?since=` Query Parameter & `mountModule({ audit: true })` Action Values (`db.ts:138-151`, `runtime.ts:1260-1263`):**
-    - *Change:* `?since=<ISO>` filters `updated_at >= since`. `mountModule({ audit: true })` logs normalized actions (`"create"`, `"update"`, `"delete"`) instead of raw HTTP verbs (`"POST"`, `"PUT"`, `"DELETE"`).
+---
+
+## 6. `@astrake/lumora-server@0.9.x` → `@astrake/server@1.0.0` Migration Guide
+
+1. **Dependencies:** Replace `@astrake/lumora-server` with `@astrake/server@^1.0.0`.
+2. **CLI & Config File:** Rename `lumora.config.ts` → `astrake.config.ts` (and `LUMORA_*` env vars → `ASTRAKE_*`). Use `bunx astrake-server` instead of `lumora`.
+3. **Symbol Renames:** Rename `initLumora` → `initAstrakeServer`, `defineLumoraConfig` → `defineAstrakeConfig`, `loadLumoraConfig` → `loadAstrakeConfig`, `resolveLumoraConfig` → `resolveAstrakeConfig`, `LumoraDatabase` → `AstrakeDatabase`, `LumoraHttpError` → `AstrakeHttpError`, `LumoraDuplicateError` → `AstrakeDuplicateError`, `signLumoraJwt` → `signAstrakeJwt`, `rotateLumoraTokens` → `rotateAstrakeTokens`, `verifyLumoraJwt` → `verifyAstrakeJwt`, `PostgresRateLimitStore` → `DatabaseRateLimitStore`, and all `Lumora*` types → `Astrake*`.
+4. **Hono Context Helpers:** Replace `c.var.lumoraJson(data)` / `c.var.lumoraError(msg)` with `c.var.ok(data)` / `c.var.fail(code, msg, status)`.
+5. **System Routes & Metrics:** Update clients/monitors from `/__lumora/*` → `/__astrake/*` and Prometheus `lumora_*` → `astrake_*`.
+6. **Internal DB Tables (existing databases):**
+   ```sql
+   ALTER TABLE lumora_cron_log RENAME TO _astrake_cron_log;
+   ALTER TABLE lumora_rate_limits RENAME TO _astrake_rate_limits;
+   ```

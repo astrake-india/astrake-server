@@ -1,17 +1,9 @@
 /**
- * LS-8: Scheduled Tasks DSL
- *
- * A thin declarative wrapper around Bun.cron(). Zero external dependencies.
- * Per AGENTS.md: this is NOT a job queue or worker pool — it is a cron scheduler only.
+ * Scheduled Tasks DSL — thin declarative wrapper around Bun.cron().
  */
 
-import type { LumoraScheduledTask, SchedulerContext } from "./types";
+import type { AstrakeScheduledTask, SchedulerContext } from "./types";
 
-/**
- * Parse a human-readable delay string into milliseconds.
- * Supports: s (seconds), m (minutes), h (hours).
- * Examples: "30s" → 30000, "2m" → 120000, "1h" → 3600000
- */
 function parseDelayMs(delay: string): number {
   const match = delay.match(/^(\d+(?:\.\d+)?)\s*(s|m|h|ms)$/i);
   if (!match) return 0;
@@ -28,9 +20,10 @@ function parseDelayMs(delay: string): number {
 
 /**
  * Run a task with optional retry logic and exponential backoff.
+ * Rethrows the final error once retries are exhausted.
  */
 async function runWithRetry(
-  task: LumoraScheduledTask,
+  task: AstrakeScheduledTask,
   ctx: SchedulerContext
 ): Promise<void> {
   const maxRetries = task.retries ?? 0;
@@ -43,8 +36,10 @@ async function runWithRetry(
     } catch (err) {
       ctx.logger.error(`scheduler:${task.name}`, err);
       if (attempt < maxRetries) {
-        const delay = baseDelay * Math.pow(2, attempt); // exponential backoff
+        const delay = baseDelay * Math.pow(2, attempt);
         if (delay > 0) await Bun.sleep(delay);
+      } else {
+        throw err;
       }
     }
   }
@@ -60,7 +55,7 @@ export interface SchedulerHandle {
  * Returns a handle with a stop() function for graceful shutdown and in-flight task draining.
  */
 export function startScheduler(
-  tasks: LumoraScheduledTask[],
+  tasks: AstrakeScheduledTask[],
   ctx: SchedulerContext
 ): SchedulerHandle {
   const activeTasks = tasks.filter((t) => t.enabled !== false);
@@ -70,7 +65,6 @@ export function startScheduler(
   for (const task of activeTasks) {
     ctx.logger.event("scheduler:start", `task "${task.name}" scheduled with cron "${task.cron}"`);
 
-    // Use Bun.cron if available (Bun >= 1.1.x)
     const cronFn = (Bun as unknown as { cron?: (expr: string, cb: () => Promise<void>) => { stop?: () => void; unref?: () => void } }).cron;
     if (typeof cronFn === "function") {
       const job = cronFn(task.cron, async () => {
@@ -102,14 +96,12 @@ export function startScheduler(
           inFlight.delete(runPromise);
         }
       });
-      // Bun.cron returns an object with a stop() method or unref()
       if (job && typeof job.stop === "function") {
         cronJobs.push(job);
       } else if (job && typeof job.unref === "function") {
         cronJobs.push({ stop: () => job.unref?.() });
       }
     } else {
-      // Fallback: warn that Bun.cron is not available in this runtime
       ctx.logger.error("scheduler", `Bun.cron not available — task "${task.name}" will not run. Upgrade to Bun >= 1.1.x`);
     }
   }

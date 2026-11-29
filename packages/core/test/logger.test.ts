@@ -1,8 +1,8 @@
 import { describe, expect, test, mock, beforeEach, afterEach } from "bun:test";
-import { LumoraLogger } from "../src/logger";
-import type { ResolvedLumoraConfig } from "../src/types";
+import { AstrakeLogger } from "../src/logger";
+import type { ResolvedAstrakeConfig } from "../src/types";
 
-describe("LumoraLogger", () => {
+describe("AstrakeLogger", () => {
   let stdoutWrite: any;
   let output = "";
 
@@ -29,10 +29,10 @@ describe("LumoraLogger", () => {
     database: { client: "sqlite", url: "sqlite://./test.db" },
     docs: { enabled: true, path: "/docs", openApiPath: "/openapi.json" },
     api: { base: "/api", version: "v1" }
-  } as unknown as ResolvedLumoraConfig;
+  } as unknown as ResolvedAstrakeConfig;
 
   test("silent level produces no output", () => {
-    const logger = new LumoraLogger("silent");
+    const logger = new AstrakeLogger("silent");
     
     logger.banner(mockConfig, []);
     logger.request("GET", "/test", 200, 5, "req-1");
@@ -44,7 +44,7 @@ describe("LumoraLogger", () => {
   });
 
   test("minimal level produces minimal banner and no requests", () => {
-    const logger = new LumoraLogger("minimal");
+    const logger = new AstrakeLogger("minimal");
     
     logger.banner(mockConfig, []);
     expect(output).toContain("test-app");
@@ -56,21 +56,21 @@ describe("LumoraLogger", () => {
   });
 
   test("verbose banner contains config and resources", () => {
-    const logger = new LumoraLogger("verbose");
+    const logger = new AstrakeLogger("verbose");
     
     logger.banner(mockConfig, [
       { kind: "resource", resource: "user", fields: {} },
       { kind: "resource", resource: "post", fields: {} }
     ]);
     
-    expect(output).toContain("Lumora");
+    expect(output).toContain("Astrake");
     expect(output).toContain("test-app");
     expect(output).toContain("/api/v1/user");
     expect(output).toContain("/api/v1/post");
   });
 
   test("verbose request log includes formatted string", () => {
-    const logger = new LumoraLogger("verbose");
+    const logger = new AstrakeLogger("verbose");
     
     logger.request("POST", "/api/v1/test", 201, 15, "abc-123");
     expect(output).toContain("POST");

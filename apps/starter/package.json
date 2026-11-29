@@ -1,18 +1,18 @@
 {
-  "name": "@lumora/starter",
-  "version": "0.9.1",
+  "name": "@astrake-server/starter",
+  "version": "1.0.0",
   "type": "module",
   "main": "./src/index.ts",
   "scripts": {
     "dev": "bun run ./src/index.ts",
-    "dev:mysql": "LUMORA_CONFIG=./apps/starter/lumora.mysql.config.ts bun run ./src/index.ts",
-    "dev:pg": "LUMORA_CONFIG=./apps/starter/lumora.pg.config.ts bun run ./src/index.ts",
+    "dev:mysql": "ASTRAKE_CONFIG=./apps/starter/astrake.mysql.config.ts bun run ./src/index.ts",
+    "dev:pg": "ASTRAKE_CONFIG=./apps/starter/astrake.pg.config.ts bun run ./src/index.ts",
     "build": "bun build ./src/index.ts --outdir ./dist --target bun --packages external",
     "check": "tsc -p ./tsconfig.json",
     "typecheck": "tsc -p ./tsconfig.json"
   },
   "dependencies": {
-    "@astrake/lumora-server": "workspace:*",
-    "hono": "^4.9.7"
+    "hono": "^4.9.7",
+    "@astrake/server": "workspace:*"
   }
 }

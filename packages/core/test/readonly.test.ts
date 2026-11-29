@@ -2,10 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { initLumora } from "../src/runtime";
+import { initAstrakeServer } from "../src/runtime";
 
 async function createFixtureApp() {
-  const root = await mkdtemp(path.join(os.tmpdir(), "lumora-readonly-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "astrake-readonly-"));
   const routesDir = path.join(root, "routes");
   await mkdir(routesDir, { recursive: true });
   await writeFile(
@@ -21,7 +21,7 @@ async function createFixtureApp() {
 };`
   );
 
-  const lumora = await initLumora({
+  const server = await initAstrakeServer({
     name: "fixture",
     mode: "development",
     api: { base: "/api", version: "v1" },
@@ -30,14 +30,14 @@ async function createFixtureApp() {
     routes: { dir: routesDir }
   });
 
-  return { root, lumora };
+  return { root, server };
 }
 
 describe("ReadOnly fields", () => {
   test("readOnly fields are silently stripped from POST payload", async () => {
-    const { lumora } = await createFixtureApp();
+    const { server } = await createFixtureApp();
 
-    const res = await lumora.app.request("/api/v1/invoice", {
+    const res = await server.app.request("/api/v1/invoice", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ amount: 500, approved_by: "hacker", status: "paid" })
@@ -49,20 +49,20 @@ describe("ReadOnly fields", () => {
     // approved_by should not have been accepted — value is either undefined or null (column exists but no value)
     expect(created.approved_by == null).toBe(true);
 
-    await lumora.close();
+    await server.close();
   });
 
   test("readOnly fields are silently stripped from PUT payload", async () => {
-    const { lumora } = await createFixtureApp();
+    const { server } = await createFixtureApp();
 
-    const createRes = await lumora.app.request("/api/v1/invoice", {
+    const createRes = await server.app.request("/api/v1/invoice", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ amount: 100 })
     });
     const created = (await createRes.json() as any).data;
 
-    const putRes = await lumora.app.request(`/api/v1/invoice/${created.id}`, {
+    const putRes = await server.app.request(`/api/v1/invoice/${created.id}`, {
       method: "PUT",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ amount: 200, approved_by: "tamper" })
@@ -72,20 +72,20 @@ describe("ReadOnly fields", () => {
     expect(updated.amount).toBe(200);
     expect(updated.approved_by == null).toBe(true);
 
-    await lumora.close();
+    await server.close();
   });
 
   test("readOnly fields are silently stripped from PATCH payload", async () => {
-    const { lumora } = await createFixtureApp();
+    const { server } = await createFixtureApp();
 
-    const createRes = await lumora.app.request("/api/v1/invoice", {
+    const createRes = await server.app.request("/api/v1/invoice", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ amount: 100 })
     });
     const created = (await createRes.json() as any).data;
 
-    const patchRes = await lumora.app.request(`/api/v1/invoice/${created.id}`, {
+    const patchRes = await server.app.request(`/api/v1/invoice/${created.id}`, {
       method: "PATCH",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ approved_by: "tamper" })
@@ -94,6 +94,6 @@ describe("ReadOnly fields", () => {
     const patched = (await patchRes.json() as any).data;
     expect(patched.approved_by == null).toBe(true);
 
-    await lumora.close();
+    await server.close();
   });
 });

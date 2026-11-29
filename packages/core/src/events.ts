@@ -1,6 +1,6 @@
 import type { TypedEventEmitter } from "./types";
 
-export class LumoraEventEmitter<TMap extends object> implements TypedEventEmitter<TMap> {
+export class AstrakeEventEmitter<TMap extends object> implements TypedEventEmitter<TMap> {
   private readonly listeners = new Map<keyof TMap, Set<(payload: unknown) => void>>();
 
   on<TKey extends keyof TMap>(event: TKey, listener: (payload: TMap[TKey]) => void): () => void {

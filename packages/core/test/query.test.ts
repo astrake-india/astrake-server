@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { initLumora } from "../src/runtime";
+import { initAstrakeServer } from "../src/runtime";
 
 // Tests for LS-11: Structured Query Interface (QueryExecutor)
 // Uses inline resources for isolation.
 
 describe("QueryExecutor (LS-11)", () => {
   test("rejects unknown resource", async () => {
-    const lumora = await initLumora({
+    const server = await initAstrakeServer({
       name: "fixture",
       mode: "development",
       api: { base: "/api", version: "v1" },
@@ -18,9 +18,9 @@ describe("QueryExecutor (LS-11)", () => {
       } as any]
     });
 
-    const result = await lumora.query.execute(
+    const result = await server.query.execute(
       { resource: "nonexistent" },
-      { resources: lumora.resources, database: lumora.database }
+      { resources: server.resources, database: server.database }
     );
 
     expect(result.ok).toBe(false);
@@ -28,11 +28,11 @@ describe("QueryExecutor (LS-11)", () => {
       expect(result.error).toContain("nonexistent");
     }
 
-    await lumora.close();
+    await server.close();
   });
 
   test("rejects unknown filter field", async () => {
-    const lumora = await initLumora({
+    const server = await initAstrakeServer({
       name: "fixture",
       mode: "development",
       api: { base: "/api", version: "v1" },
@@ -44,12 +44,12 @@ describe("QueryExecutor (LS-11)", () => {
       } as any]
     });
 
-    const result = await lumora.query.execute(
+    const result = await server.query.execute(
       {
         resource: "widget",
         filters: [{ field: "unknownField", value: "test" }]
       },
-      { resources: lumora.resources, database: lumora.database }
+      { resources: server.resources, database: server.database }
     );
 
     expect(result.ok).toBe(false);
@@ -57,11 +57,11 @@ describe("QueryExecutor (LS-11)", () => {
       expect(result.error).toContain("unknownField");
     }
 
-    await lumora.close();
+    await server.close();
   });
 
   test("returns all rows for valid query", async () => {
-    const lumora = await initLumora({
+    const server = await initAstrakeServer({
       name: "fixture",
       mode: "development",
       api: { base: "/api", version: "v1" },
@@ -77,20 +77,20 @@ describe("QueryExecutor (LS-11)", () => {
     });
 
     // Seed data via HTTP
-    await lumora.app.request("/api/v1/item", {
+    await server.app.request("/api/v1/item", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ name: "Widget A", price: 10 })
     });
-    await lumora.app.request("/api/v1/item", {
+    await server.app.request("/api/v1/item", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ name: "Widget B", price: 20 })
     });
 
-    const result = await lumora.query.execute(
+    const result = await server.query.execute(
       { resource: "item" },
-      { resources: lumora.resources, database: lumora.database }
+      { resources: server.resources, database: server.database }
     );
 
     expect(result.ok).toBe(true);
@@ -98,11 +98,11 @@ describe("QueryExecutor (LS-11)", () => {
       expect(result.data.length).toBe(2);
     }
 
-    await lumora.close();
+    await server.close();
   });
 
   test("filter eq returns only matching rows", async () => {
-    const lumora = await initLumora({
+    const server = await initAstrakeServer({
       name: "fixture",
       mode: "development",
       api: { base: "/api", version: "v1" },
@@ -116,23 +116,23 @@ describe("QueryExecutor (LS-11)", () => {
       } as any]
     });
 
-    await lumora.app.request("/api/v1/cat", {
+    await server.app.request("/api/v1/cat", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ color: "red" })
     });
-    await lumora.app.request("/api/v1/cat", {
+    await server.app.request("/api/v1/cat", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ color: "blue" })
     });
 
-    const result = await lumora.query.execute(
+    const result = await server.query.execute(
       {
         resource: "cat",
         filters: [{ field: "color", value: "red" }]
       },
-      { resources: lumora.resources, database: lumora.database }
+      { resources: server.resources, database: server.database }
     );
 
     expect(result.ok).toBe(true);
@@ -141,11 +141,11 @@ describe("QueryExecutor (LS-11)", () => {
       expect(result.data[0]?.color).toBe("red");
     }
 
-    await lumora.close();
+    await server.close();
   });
 
   test("limit restricts result count", async () => {
-    const lumora = await initLumora({
+    const server = await initAstrakeServer({
       name: "fixture",
       mode: "development",
       api: { base: "/api", version: "v1" },
@@ -158,16 +158,16 @@ describe("QueryExecutor (LS-11)", () => {
     });
 
     for (let i = 0; i < 5; i++) {
-      await lumora.app.request("/api/v1/log", {
+      await server.app.request("/api/v1/log", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ message: `Log ${i}` })
       });
     }
 
-    const result = await lumora.query.execute(
+    const result = await server.query.execute(
       { resource: "log", limit: 3 },
-      { resources: lumora.resources, database: lumora.database }
+      { resources: server.resources, database: server.database }
     );
 
     expect(result.ok).toBe(true);
@@ -175,11 +175,11 @@ describe("QueryExecutor (LS-11)", () => {
       expect(result.data.length).toBe(3);
     }
 
-    await lumora.close();
+    await server.close();
   });
 
-  test("query executor is exposed on lumora instance", async () => {
-    const lumora = await initLumora({
+  test("query executor is exposed on server instance", async () => {
+    const server = await initAstrakeServer({
       name: "fixture",
       mode: "development",
       api: { base: "/api", version: "v1" },
@@ -188,9 +188,9 @@ describe("QueryExecutor (LS-11)", () => {
       resources: []
     });
 
-    expect(lumora.query).toBeDefined();
-    expect(typeof lumora.query.execute).toBe("function");
+    expect(server.query).toBeDefined();
+    expect(typeof server.query.execute).toBe("function");
 
-    await lumora.close();
+    await server.close();
   });
 });

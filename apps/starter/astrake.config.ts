@@ -1,11 +1,11 @@
-import { defineLumoraConfig } from "@astrake/lumora-server";
+import { defineAstrakeConfig } from "@astrake/server";
 
-export default defineLumoraConfig({
-  name: "lumora-todo-sqlite",
+export default defineAstrakeConfig({
+  name: "astrake-todo-sqlite",
   mode: "development",
   api:  { base: "/api", version: "v1" },
   auth: { mode: "disabled" },
-  database: { client: "sqlite", url: "sqlite://./lumora.db", autoBackup: true },
+  database: { client: "sqlite", url: "sqlite://./astrake.db", autoBackup: true },
   routes: {
     dir: "./src/resources"
   },
@@ -24,7 +24,7 @@ export default defineLumoraConfig({
       name: "Cleanup logs",
       cron: "0 0 * * *",
       log: true,
-      handler: async (ctx) => {
+      handler: async () => {
         console.log("Running scheduled cleanup task!");
       }
     }

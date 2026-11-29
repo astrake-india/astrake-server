@@ -1,109 +1,59 @@
-# Development Workflow — `@astrake/lumora-server`
+# Development Workflow — `@astrake/server`
 
-## Local setup
+## Prerequisites & Local Setup
+
+- **Bun:** `1.3.14`
+- **TypeScript:** `^5.9.3` (workspace dependency)
 
 ```bash
 bun install
-bun run check
-bun test
-```
-
-### Local PostgreSQL Setup (Optional)
-By default, `bun test` runs only the SQLite/MySQL tests. To run the full test suite (including the 5 `pg-*.test.ts` integration tests) locally:
-1. Ensure PostgreSQL 16+ is installed locally.
-2. Run the setup script as the postgres superuser:
-   `psql -U postgres -f tools/setup-pg-local.sql`
-3. Copy the `.env` template:
-   `cp .env.example .env`
-4. Now `bun test` will execute all 165 tests across 37 files against the local database.
-
-## Main commands
-
-Start the reference app:
-
-```bash
-bun run dev
-```
-
-Run the local init wizard:
-
-```bash
-bun run cli
-```
-
-Generate embedded migrations payload (SFE prep):
-
-```bash
-bun run lumora sfe-prep
-```
-
-Build the active projects:
-
-```bash
-bun run build
-```
-
-Sync versions from `VERSION`:
-
-```bash
-bun run version:sync
-```
-
-Generate a changelog entry for the current version:
-
-```bash
-bun run changelog
-```
-
-Prepare a release (sync + changelog in one step):
-
-```bash
-bun run release:prep
-```
-
-## Repo conventions
-
-- TypeScript only
-- Bun workspace with two active projects:
-  - `packages/core`
-  - `apps/starter`
-- root `tools/` scripts orchestrate check and build
-
-## Starter app workflow
-
-The starter app is the reference parent application. It should continue to demonstrate:
-
-- `lumora.config.ts`
-- `routes/*.ts`
-- `initLumora(...)`
-- Bun `fetch` + `websocket` serving
-
-## Coding conventions
-
-- Keep public types explicit.
-- Keep the framework surface small.
-- Prefer extending the existing runtime over introducing new package boundaries.
-- Keep resource DSL features practical and schema-first.
-- Update tests and docs in the same change when the runtime contract changes.
-
-## Adding a framework feature
-
-1. Update shared types.
-2. Update runtime behavior.
-3. Add or adjust starter usage.
-4. Add tests.
-5. Update docs.
-
-## Verification rule
-
-Before closing work or pushing a release, always run the full CI parity pipeline:
-
-```bash
 bun run validate
 ```
 
-(Which runs `bun run check`, `bun test`, `bun run build`, and `bun run version:sync --check` in sequence.)
+### Local PostgreSQL Setup (Optional)
 
-## Documentation rule
+`bun test --jobs=1` runs the full suite across all test files. The 4 PostgreSQL integration test files (`pg-connection.test.ts`, `pg-crud.test.ts`, `pg-migrations.test.ts`, `pg-realtime.test.ts`, totaling 6 tests) read `TEST_PG_URL` from `.env` (defaulting to `postgres://astrake_test:astrake_test@localhost:5432/astrake_test` in `packages/core/test/pg.config.ts`):
 
-Any change to the public runtime, resource DSL, auth behavior, docs generation, or init wizard should update the relevant docs in the same change.
+1. Install PostgreSQL 16+ locally.
+2. Run the bootstrap SQL script as the `postgres` superuser:
+   ```bash
+   psql -U postgres -f tools/setup-pg-local.sql
+   ```
+3. Copy the environment template:
+   ```bash
+   cp .env.example .env
+   ```
+4. Run the full suite:
+   ```bash
+   bun test --jobs=1
+   ```
+   With local PostgreSQL running, all tests across all 38 files pass.
+
+---
+
+## Workspace Scripts (`package.json`)
+
+| Script | Command | Purpose |
+|---|---|---|
+| `bun run dev` | `bun run ./apps/starter/src/index.ts` | Start the reference starter app |
+| `bun run check` | `bun run ./tools/check.ts` | Typecheck `packages/core` and `apps/starter` |
+| `bun run typecheck` | `bun run --filter '*' typecheck` | Strict typecheck (`noUncheckedIndexedAccess` on core) |
+| `bun test --jobs=1` / `bun run test` | `bun test --jobs=1` | Run the sequential test suite |
+| `bun run build` | `bun run ./tools/build.ts` | Emit `.d.ts` declarations and Bun bundles for core & starter |
+| `bun run validate` | `bun run ./tools/validate.ts` | Full CI-parity pipeline (`check` → `test --jobs=1` → `build` → `version:sync`) |
+| `bun run astrake-server` / `bun run cli` | `bun run ./packages/core/bin/init.ts` | Run the local CLI (`init`, `migrate`, `sfe-prep`) |
+| `bun run version:sync` | `bun run ./tools/version.ts` | Sync `VERSION` into all workspace `package.json` files |
+| `bun run version:check` | `bun run ./tools/version.ts && git diff --exit-code` | Verify manifests match `VERSION` |
+| `bun run changelog` | `bun run ./tools/changelog.ts` | Generate changelog section for current `VERSION` |
+| `bun run release:prep` | `version:sync && changelog` | Sync versions and update `CHANGELOG.md` |
+
+---
+
+## Coding & Contribution Rules
+
+1. **Types First:** Update `packages/core/src/types.ts` before changing public runtime/config surfaces.
+2. **Keep It Slim:** Avoid external ORMs, DI frameworks, or background job queues. Keep DB dialect logic inside `packages/core/src/db.ts`.
+3. **Read `bun-types` First:** Check `node_modules/bun-types/*.d.ts` before using any `bun:*` API.
+4. **Release Gate Rule (Branch + PR Required):** Changes touching `packages/core/src/db.ts`, `packages/core/test/pg-*.test.ts`, `.github/workflows/*.yml`, or `bun-types` boundaries MUST go through a feature branch and Pull Request with green CI before merging to `main`.
+5. **Starter App & Docs Parity:** Update `apps/starter` and documentation (`README.md`, `llms.txt`, `llms-full.txt`, `docs/*`) in the same PR when public contracts change.
+6. **Pre-Commit Verification:** Always run `bun run validate && bun run typecheck` before pushing.

@@ -2,11 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { initLumora } from "../src/runtime";
+import { initAstrakeServer } from "../src/runtime";
 import { SQL } from "bun";
 
 async function createFixtureApp(auditValue: string = "false") {
-  const root = await mkdtemp(path.join(os.tmpdir(), "lumora-audit-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "astrake-audit-"));
   const routesDir = path.join(root, "routes");
   await mkdir(routesDir, { recursive: true });
   
@@ -25,7 +25,7 @@ async function createFixtureApp(auditValue: string = "false") {
 
   const dbPath = path.join(root, "test.db");
 
-  const lumora = await initLumora({
+  const server = await initAstrakeServer({
     name: "fixture",
     mode: "production",
     api: { base: "/api", version: "v1" },
@@ -34,7 +34,7 @@ async function createFixtureApp(auditValue: string = "false") {
     routes: { dir: routesDir }
   });
 
-  return { root, lumora, dbPath };
+  return { root, server, dbPath };
 }
 
 async function queryAuditLogs(dbPath: string) {
@@ -47,9 +47,9 @@ async function queryAuditLogs(dbPath: string) {
 
 describe("Audit Trail", () => {
   test("audit: false (default) -> no rows in _audit_logs", async () => {
-    const { lumora, dbPath } = await createFixtureApp("false");
+    const { server, dbPath } = await createFixtureApp("false");
     
-    await lumora.app.request("/api/v1/post", {
+    await server.app.request("/api/v1/post", {
       method: "POST",
       headers: { "content-type": "application/json", "authorization": "Bearer secret" },
       body: JSON.stringify({ title: "Hello" })
@@ -58,13 +58,13 @@ describe("Audit Trail", () => {
     const rows = await queryAuditLogs(dbPath);
     expect(rows.length).toBe(0);
 
-    await lumora.close();
+    await server.close();
   });
 
   test("audit: true -> POST creates row", async () => {
-    const { lumora, dbPath } = await createFixtureApp("true");
+    const { server, dbPath } = await createFixtureApp("true");
     
-    const res = await lumora.app.request("/api/v1/post", {
+    const res = await server.app.request("/api/v1/post", {
       method: "POST",
       headers: { "content-type": "application/json", "authorization": "Bearer secret" },
       body: JSON.stringify({ title: "Audit me" })
@@ -82,20 +82,20 @@ describe("Audit Trail", () => {
     expect(log.old_value).toBe("{}");
     expect(JSON.parse(log.new_value).title).toBe("Audit me");
 
-    await lumora.close();
+    await server.close();
   });
 
   test("audit: true -> PUT creates row", async () => {
-    const { lumora, dbPath } = await createFixtureApp("true");
+    const { server, dbPath } = await createFixtureApp("true");
     
-    const postRes = await lumora.app.request("/api/v1/post", {
+    const postRes = await server.app.request("/api/v1/post", {
       method: "POST",
       headers: { "content-type": "application/json", "authorization": "Bearer secret" },
       body: JSON.stringify({ title: "Audit me" })
     });
     const created = await postRes.json() as any;
 
-    await lumora.app.request(`/api/v1/post/${created.data.id}`, {
+    await server.app.request(`/api/v1/post/${created.data.id}`, {
       method: "PUT",
       headers: { "content-type": "application/json", "authorization": "Bearer secret" },
       body: JSON.stringify({ title: "Updated title" })
@@ -109,20 +109,20 @@ describe("Audit Trail", () => {
     expect(JSON.parse(log.old_value).title).toBe("Audit me");
     expect(JSON.parse(log.new_value).title).toBe("Updated title");
 
-    await lumora.close();
+    await server.close();
   });
 
   test("audit: true -> DELETE creates row", async () => {
-    const { lumora, dbPath } = await createFixtureApp("true");
+    const { server, dbPath } = await createFixtureApp("true");
     
-    const postRes = await lumora.app.request("/api/v1/post", {
+    const postRes = await server.app.request("/api/v1/post", {
       method: "POST",
       headers: { "content-type": "application/json", "authorization": "Bearer secret" },
       body: JSON.stringify({ title: "Delete me" })
     });
     const created = await postRes.json() as any;
 
-    await lumora.app.request(`/api/v1/post/${created.data.id}`, {
+    await server.app.request(`/api/v1/post/${created.data.id}`, {
       method: "DELETE",
       headers: { "authorization": "Bearer secret" }
     });
@@ -135,14 +135,14 @@ describe("Audit Trail", () => {
     expect(JSON.parse(log.old_value).title).toBe("Delete me");
     expect(log.new_value).toBe("{}");
 
-    await lumora.close();
+    await server.close();
   });
 
   test("procedural logAudit helper", async () => {
-    const { lumora, dbPath } = await createFixtureApp("true");
+    const { server, dbPath } = await createFixtureApp("true");
     const { logAudit } = await import("../src/runtime");
     
-    await logAudit(lumora.database as any, {
+    await logAudit(server.database as any, {
       entityType: "billing",
       action: "create",
       entityId: "inv_123",
@@ -160,6 +160,6 @@ describe("Audit Trail", () => {
     expect(log.actor_strategy).toBe("procedural");
     expect(JSON.parse(log.new_value).amount).toBe(100);
 
-    await lumora.close();
+    await server.close();
   });
 });

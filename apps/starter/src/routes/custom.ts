@@ -1,6 +1,6 @@
-import { OpenAPIHono, createRoute, z, idempotency, type LumoraHonoVariables } from "@astrake/lumora-server";
+import { OpenAPIHono, createRoute, z, idempotency, type AstrakeHonoVariables } from "@astrake/server";
 
-const customRoutes = new OpenAPIHono<{ Variables: LumoraHonoVariables }>();
+const customRoutes = new OpenAPIHono<{ Variables: AstrakeHonoVariables }>();
 
 const pingRoute = createRoute({
   method: "get",

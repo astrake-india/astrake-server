@@ -1,20 +1,21 @@
-# GitHub Copilot Instructions for Lumora Server
+# GitHub Copilot Instructions for `@astrake/server`
 
 ## Project Identity
-`@astrake/lumora-server` is a slim, lightweight, config-first and resource-first API framework built with Bun and Hono. It generates REST, SSE, WebSockets, docs, and event emission from simple resource schemas.
+`@astrake/server` is a slim, typed Bun + Hono API framework (`v1.0.0`) providing config-first (`astrake.config.ts`) and schema-first (`defineResource`) REST, SSE, WebSocket, OpenAPI 3.1.0, auth, audit logging, and procedural `OpenAPIHono` module capabilities.
 
-## Canonical Reference File
-Always read and align with the repository's main operating guide:
-👉 **[AGENTS.md](file:///c:/xLab/xlab26/lumora/LumoraServer/AGENTS.md)**
+## Canonical References
+Always align with the repository's primary guides:
+- **[AGENTS.md](../AGENTS.md)** — Agentic workflow, Release Gate Rule, and architectural constraints
+- **[llms-full.txt](../llms-full.txt)** — Complete compiler-verified TypeScript contracts and runtime API
 
 ## Core Coding Conventions
 
-1. **Keep it Slim:** Prefer simple, lightweight, Hono-based runtime solutions. Do not add heavy abstractions, background job runners, queue systems, or complex plugin wrappers.
-2. **Schema-First API:** The framework generates routes and database access patterns automatically from structured resource schemas. Keep it types-first. Fields must be top-level under `fields: { ... }`.
-3. **Public API Boundaries:** Keep the public framework surface limited to `defineLumoraConfig`, `defineResource`, and `initLumora`. Do not export internal routers, helpers, or database details.
-4. **Configuration Shape (v0.8.2):** Expect `api`, `database`, `auth`, `routes`, and `migrations` properties. Never use legacy properties like `db:` or `auth.type:`.
-5. **Database Parity:** Features must work across all 3 first-class clients: SQLite (`bun:sqlite`), MySQL, and PostgreSQL (`bun:postgres`).
-6. **Realtime Opt-In:** Realtime SSE and WebSocket routes are strictly opt-in via `realtime: { enabled: true }`.
-7. **Migrations:** Migrations are file-based plain SQL. Destructive queries (DROP/TRUNCATE) are blocked in production by default (`blockDestructive: true`). SFE binary deploys use `sfe-prep` to embed migrations.
-8. **Dev vs. Prod Auth:** Development environments can disable or mock auth for convenience, but production environments MUST require auth.
-9. **Git Commit Style:** Always commit with Conventional Commits (e.g., `feat:`, `fix:`, `docs:`, `chore:`).
+1. **Keep It Slim:** Prefer lightweight Bun + Hono runtime solutions. Do not add external ORMs, heavy DI frameworks, or background worker queues.
+2. **Schema-First Resources:** Place fields directly under `fields: { ... }` in `defineResource()`. Use `fileOptions` for `file` / `file[]` fields, `permissions.roles` as `string[]`, `auth: { mode }`, and lowercase `updateMethod`.
+3. **Public API Surface:** Import framework primitives (`defineAstrakeConfig`, `defineResource`, `initAstrakeServer`, governance/idempotency middlewares, `OpenAPIHono`, `createRoute`, `z`) from `@astrake/server` (`packages/core/src/index.ts`).
+4. **Configuration Shape:** Expect `name`, `mode`, `api: { base, version }`, `database`, `auth`, `routes`, `migrations`, `realtime`. Never use legacy `db:`, `auth.type:`, or root `base:`.
+5. **Three-Client Database Parity:** Keep SQLite, MySQL, and PostgreSQL equally supported via `import { SQL } from "bun"` in `packages/core/src/db.ts`.
+6. **Realtime Opt-In:** SSE (`/events`) and WebSocket (`/ws`) routes mount only when `realtime: { enabled: true }`.
+7. **Procedural Routes:** Use `OpenAPIHono<{ Variables: AstrakeHonoVariables }>()`, `validate()`, `idempotency()`, governance middlewares, `c.var.ok/list/created/noContent/fail`, `AstrakeHttpError`, and `c.var.db.page()`.
+8. **Auth & Migrations Safety:** `auth.mode: "disabled"` is blocked in `production`. Production defaults to `migrations.mode: "strict"` and `migrations.blockDestructive: true`.
+9. **Commits & Validation:** Use Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, `ci:`) and verify with `bun run validate` and `bun run typecheck`.

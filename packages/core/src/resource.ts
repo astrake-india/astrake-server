@@ -1,12 +1,12 @@
 import type { DefineResourceResult, ResourceFields, ResourceSchema } from "./types";
 
 /**
- * Defines and types a Lumora resource schema.
- * 
+ * Defines and types an `@astrake/server` resource schema.
+ *
  * @example
  * ```typescript
- * import { defineResource } from "@astrake/lumora-server";
- * 
+ * import { defineResource } from "@astrake/server";
+ *
  * export default defineResource({
  *   resource: "users",
  *   fields: {

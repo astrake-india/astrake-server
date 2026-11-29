@@ -5,13 +5,13 @@ const rootDir = process.cwd();
 
 const steps = [
   { name: "Typecheck (check)", cmd: ["bun", "run", "./tools/check.ts"] },
-  { name: "Tests (test)", cmd: ["bun", "test"] },
+  { name: "Tests (test)", cmd: ["bun", "test", "--jobs=1"] },
   { name: "Build (build)", cmd: ["bun", "run", "./tools/build.ts"] },
   { name: "Version Sync (version:sync)", cmd: ["bun", "run", "version:sync"] }
 ];
 
 console.log("=========================================");
-console.log("🚀 Starting Lumora Validation Pipeline...");
+console.log("🚀 Starting @astrake/server Validation Pipeline...");
 console.log("=========================================\n");
 
 let failed = false;

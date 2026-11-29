@@ -1,7 +1,16 @@
-import type { DefineResourceResult, OpenApiDocument, ResolvedLumoraConfig } from "./types";
+import type { DefineResourceResult, OpenApiDocument, ResolvedAstrakeConfig } from "./types";
+
+function escapeHtml(input: string): string {
+  return input
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
 
 export function buildOpenApiDocument(
-  config: ResolvedLumoraConfig,
+  config: ResolvedAstrakeConfig,
   resources: DefineResourceResult[]
 ): OpenApiDocument {
   const paths: OpenApiDocument["paths"] = {};
@@ -48,12 +57,13 @@ export function buildOpenApiDocument(
   };
 }
 
-export function renderDocsUi(config: ResolvedLumoraConfig): string {
+export function renderDocsUi(config: ResolvedAstrakeConfig): string {
+  const safeName = escapeHtml(config.name);
   return `<!doctype html>
 <html>
   <head>
     <meta charset="utf-8" />
-    <title>${config.name} API Docs</title>
+    <title>${safeName} API Docs</title>
     <style>
       body { font-family: ui-sans-serif, system-ui, sans-serif; margin: 2rem; background: #f4f0ea; color: #1b1a19; }
       pre { background: white; padding: 1rem; border-radius: 12px; overflow: auto; border: 1px solid #ddd4c7; }
@@ -62,8 +72,8 @@ export function renderDocsUi(config: ResolvedLumoraConfig): string {
     </style>
   </head>
   <body>
-    <h1>${config.name} Docs</h1>
-    <div class="muted">Auto-generated in development mode by Lumora.</div>
+    <h1>${safeName} Docs</h1>
+    <div class="muted">Auto-generated in development mode by @astrake/server.</div>
     <pre id="openapi">Loading...</pre>
     <script>
       fetch(${JSON.stringify(config.docs.openApiPath)})

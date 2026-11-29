@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { Hono } from "hono";
 import { sign } from "hono/jwt";
-import type { LumoraConfig } from "../src/types";
-import { initLumora } from "../src/runtime";
+import type { AstrakeConfig } from "../src/types";
+import { initAstrakeServer } from "../src/runtime";
 import { defineResource } from "../src/resource";
 
 describe("LP-04 Custom JWT Claims & afterVerify", () => {
@@ -11,7 +11,7 @@ describe("LP-04 Custom JWT Claims & afterVerify", () => {
     let hookCalled = false;
     let hookAuth: any = null;
 
-    const config: LumoraConfig = {
+    const config: AstrakeConfig = {
       name: "test-claims",
       mode: "development",
       api: { base: "/api", version: "v1" },
@@ -39,7 +39,7 @@ describe("LP-04 Custom JWT Claims & afterVerify", () => {
       ]
     };
 
-    const server = await initLumora(config);
+    const server = await initAstrakeServer(config);
     const app = server.app;
 
     // 1. Valid token, but plan !== "pro" (gets 402)

@@ -1,6 +1,6 @@
 import type { Context, MiddlewareHandler, Next } from "hono";
-import type { LumoraPrincipal } from "./types";
-import type { LumoraDatabase } from "./db";
+import type { AstrakePrincipal } from "./types";
+import type { AstrakeDatabase } from "./db";
 
 /**
  * Ensures the user is authenticated.
@@ -25,7 +25,7 @@ export function requireAuth() {
  */
 export function requireRole(...roles: string[]) {
   return async (c: Context, next: Next) => {
-    const user = c.get("user") as LumoraPrincipal | undefined;
+    const user = c.get("user") as AstrakePrincipal | undefined;
     if (!user || !user.subject) {
       if (c.var.fail) {
         return c.var.fail("UNAUTHORIZED", "Authentication required", 401);
@@ -51,8 +51,8 @@ export function requireRole(...roles: string[]) {
 /**
  * Safely extracts the typed principal from the context.
  */
-export function getPrincipal(c: Context): LumoraPrincipal {
-  return c.get("user") as LumoraPrincipal;
+export function getPrincipal(c: Context): AstrakePrincipal {
+  return c.get("user") as AstrakePrincipal;
 }
 
 export type PolicyDecision =
@@ -60,14 +60,14 @@ export type PolicyDecision =
   | { allowed: boolean; reason?: string; code?: string };
 
 /**
- * RFC-08: Generic declarative policy middleware.
+ * Generic declarative policy middleware.
  */
 export function requirePolicy(
-  predicate: (principal: LumoraPrincipal, c: Context) => PolicyDecision | Promise<PolicyDecision>,
+  predicate: (principal: AstrakePrincipal, c: Context) => PolicyDecision | Promise<PolicyDecision>,
   defaultMessage = "Policy check failed"
 ): MiddlewareHandler {
   return async (c: Context, next: Next) => {
-    const user = c.get("user") as LumoraPrincipal | undefined;
+    const user = c.get("user") as AstrakePrincipal | undefined;
     if (!user || !user.subject) {
       if (c.var.fail) {
         return c.var.fail("UNAUTHORIZED", "Authentication required", 401);
@@ -91,7 +91,7 @@ export function requirePolicy(
 }
 
 /**
- * RFC-08: Segregation of Duties (SoD) middleware.
+ * Segregation of Duties (SoD) middleware.
  * Ensures the acting principal is not the same actor who created/initiated the target record.
  */
 export function enforceSoD(
@@ -99,7 +99,7 @@ export function enforceSoD(
   message = "Segregation of Duties violation: initiator cannot approve or execute this action"
 ): MiddlewareHandler {
   return async (c: Context, next: Next) => {
-    const user = c.get("user") as LumoraPrincipal | undefined;
+    const user = c.get("user") as AstrakePrincipal | undefined;
     if (!user || !user.subject) {
       if (c.var.fail) {
         return c.var.fail("UNAUTHORIZED", "Authentication required", 401);
@@ -125,7 +125,7 @@ export interface ThresholdTier {
 }
 
 /**
- * RFC-08: Tiered numeric/monetary threshold escalation middleware.
+ * Tiered numeric/monetary threshold escalation middleware.
  */
 export function requireThreshold(options: {
   getValue: (c: Context) => number | Promise<number>;
@@ -133,7 +133,7 @@ export function requireThreshold(options: {
   message?: string;
 }): MiddlewareHandler {
   return async (c: Context, next: Next) => {
-    const user = c.get("user") as LumoraPrincipal | undefined;
+    const user = c.get("user") as AstrakePrincipal | undefined;
     if (!user || !user.subject) {
       if (c.var.fail) {
         return c.var.fail("UNAUTHORIZED", "Authentication required", 401);
@@ -170,7 +170,7 @@ export type TimeWindowDecision =
   | { open: boolean; reason?: string };
 
 /**
- * RFC-08: Temporal window / period lock guard middleware.
+ * Temporal window / period lock guard middleware.
  */
 export function requireTimeWindow(
   checkWindow: (c: Context) => TimeWindowDecision | Promise<TimeWindowDecision>,
@@ -230,9 +230,9 @@ export class MemoryIdempotencyStore implements IdempotencyStore {
   }
 }
 
-const ensuredDbIdempotencyTables = new WeakSet< object >();
+const ensuredDbIdempotencyTables = new WeakSet<object>();
 
-async function ensureIdempotencyTable(db: LumoraDatabase): Promise<string> {
+async function ensureIdempotencyTable(db: AstrakeDatabase): Promise<string> {
   const client = db.config.client;
   let schemaPrefix = "";
   if (client === "postgresql" && db.config.schema && db.config.schema !== "public") {
@@ -277,7 +277,7 @@ export interface IdempotencyOptions {
 }
 
 /**
- * RFC-09: Opt-in idempotency middleware with SHA-256 payload hashing and replay protection.
+ * Opt-in idempotency middleware with SHA-256 payload hashing and replay protection.
  */
 export function idempotency(options: IdempotencyOptions = {}): MiddlewareHandler {
   const headerName = options.header ?? "Idempotency-Key";
@@ -290,7 +290,7 @@ export function idempotency(options: IdempotencyOptions = {}): MiddlewareHandler
       return options.store.get(key);
     }
     if (options.store === "database") {
-      const db = c.get("db") as LumoraDatabase | undefined;
+      const db = c.get("db") as AstrakeDatabase | undefined;
       if (db) {
         const table = await ensureIdempotencyTable(db);
         const q = (col: string) => (db.config.client === "postgresql" ? `"${col}"` : `\`${col}\``);
@@ -330,7 +330,7 @@ export function idempotency(options: IdempotencyOptions = {}): MiddlewareHandler
       return;
     }
     if (options.store === "database") {
-      const db = c.get("db") as LumoraDatabase | undefined;
+      const db = c.get("db") as AstrakeDatabase | undefined;
       if (db) {
         const table = await ensureIdempotencyTable(db);
         const q = (col: string) => (db.config.client === "postgresql" ? `"${col}"` : `\`${col}\``);
@@ -363,7 +363,7 @@ export function idempotency(options: IdempotencyOptions = {}): MiddlewareHandler
       return;
     }
 
-    const user = c.get("user") as LumoraPrincipal | undefined;
+    const user = c.get("user") as AstrakePrincipal | undefined;
     const scopePrefix = user?.tenantId ?? user?.subject ?? "anon";
     const scopedKey = `${scopePrefix}:${rawKey}`;
 
@@ -416,8 +416,8 @@ export function idempotency(options: IdempotencyOptions = {}): MiddlewareHandler
 }
 
 /**
- * Standardized validation middleware that maps schema failures
- * to the Lumora HTTP Error envelope.
+ * Standardized validation middleware that maps schema failures (Zod v4 `.issues` or legacy `.errors`)
+ * to the `@astrake/server` HTTP error envelope.
  */
 export function validate(schema: { json?: any; query?: any; params?: any }) {
   return async (c: Context, next: Next) => {
@@ -433,14 +433,18 @@ export function validate(schema: { json?: any; query?: any; params?: any }) {
         } else if (schema[part].validateSync) {
           valid[part] = schema[part].validateSync(data);
         } else {
-          valid[part] = data; // fallback
+          valid[part] = data;
         }
       } catch (err: any) {
-        // Simple Zod/Yup error mapping extraction
-        if (err.errors) {
-          errors[part] = err.errors.map((e: any) => e.message || String(e));
+        const issueList = Array.isArray(err?.issues)
+          ? err.issues
+          : Array.isArray(err?.errors)
+            ? err.errors
+            : null;
+        if (issueList) {
+          errors[part] = issueList.map((e: any) => e?.message || String(e));
         } else {
-          errors[part] = [err.message || String(err)];
+          errors[part] = [err?.message || String(err)];
         }
       }
     };

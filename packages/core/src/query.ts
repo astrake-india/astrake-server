@@ -1,9 +1,5 @@
-import type { LumoraAuthResult, DefineResourceResult, FilterOperator } from "./types";
-import type { LumoraDatabase } from "./db";
-
-// ---------------------------------------------------------------------------
-// LS-11: Structured Query Interface
-// ---------------------------------------------------------------------------
+import type { AstrakeAuthResult, DefineResourceResult, FilterOperator } from "./types";
+import type { AstrakeDatabase } from "./db";
 
 export interface FilterClause {
   field: string;
@@ -39,53 +35,44 @@ export interface QueryExecutor {
   execute(
     descriptor: QueryDescriptor,
     context: {
-      auth?: LumoraAuthResult;
+      auth?: AstrakeAuthResult;
       resources: DefineResourceResult[];
-      database: LumoraDatabase;
+      database: AstrakeDatabase;
     }
   ): Promise<QueryResult>;
 }
 
-// ---------------------------------------------------------------------------
-// Implementation
-// ---------------------------------------------------------------------------
+const META_FIELDS = new Set(["id", "createdAt", "created_at", "updatedAt", "updated_at"]);
 
 export function createQueryExecutor(): QueryExecutor {
   return {
     async execute(descriptor, { auth, resources, database }) {
-      // 1. Validate resource exists
       const resource = resources.find((r) => r.resource === descriptor.resource);
       if (!resource) {
         return { ok: false, error: `Unknown resource: "${descriptor.resource}"` };
       }
 
-      // 2. Validate filter fields against declared schema
       if (descriptor.filters) {
         for (const filter of descriptor.filters) {
-          if (!(filter.field in resource.fields)) {
+          if (!(filter.field in resource.fields) && !META_FIELDS.has(filter.field)) {
             return { ok: false, error: `Unknown field "${filter.field}" on resource "${descriptor.resource}"` };
           }
         }
       }
 
-      // 3. Validate sort field
-      if (descriptor.sort && !(descriptor.sort.field in resource.fields)) {
+      if (descriptor.sort && !(descriptor.sort.field in resource.fields) && !META_FIELDS.has(descriptor.sort.field)) {
         return { ok: false, error: `Unknown sort field "${descriptor.sort.field}" on resource "${descriptor.resource}"` };
       }
 
-      // 4. Build proper ListOptions for database.list()
-      // filters must be a URLSearchParams, page/pageSize are required
       const searchParams = new URLSearchParams();
-
-      // Add filter params — temporarily mark fields as filterable for this query
-      // by appending them to URLSearchParams in the format the runtime uses
       if (descriptor.filters) {
         for (const f of descriptor.filters) {
           const op = f.operator ?? "eq";
           if (op === "eq") {
             searchParams.set(f.field, String(f.value));
           } else {
-            searchParams.set(`${f.field}:${op}`, String(f.value));
+            const formattedVal = Array.isArray(f.value) ? f.value.join(",") : String(f.value ?? "");
+            searchParams.set(`${f.field}__${op}`, formattedVal);
           }
         }
       }
@@ -95,7 +82,6 @@ export function createQueryExecutor(): QueryExecutor {
         ? Math.floor(descriptor.offset / pageSize) + 1
         : 1;
 
-      // Build scope from auth (LS-9 integration)
       let scope: { field: string; value: unknown } | undefined;
       if (auth?.scope && resource.permissions?.scope?.field) {
         const scopeField = resource.permissions.scope.field;
@@ -105,10 +91,11 @@ export function createQueryExecutor(): QueryExecutor {
         }
       }
 
-      // Temporarily mark filter/sort fields as filterable and sortable on the resource schema
-      // by creating an augmented resource definition for the query scope
       const augmentedResource: DefineResourceResult = {
         ...resource,
+        query: resource.query
+          ? { ...resource.query, filterable: undefined, sortable: undefined }
+          : undefined,
         fields: Object.fromEntries(
           Object.entries(resource.fields).map(([name, field]) => [
             name,
@@ -117,8 +104,6 @@ export function createQueryExecutor(): QueryExecutor {
         )
       };
 
-      // 5. Execute via database.list()
-      // Sort format: "-fieldname" for DESC, "fieldname" for ASC (matches buildSortClause)
       let sortString: string | undefined;
       if (descriptor.sort) {
         sortString = descriptor.sort.direction === "desc"
@@ -143,7 +128,6 @@ export function createQueryExecutor(): QueryExecutor {
         return { ok: false, error: `Database error: ${String(err)}` };
       }
 
-      // 6. Apply computed fields (LS-1)
       if (descriptor.computed && resource.computed) {
         for (const row of rows) {
           for (const fieldName of descriptor.computed) {
@@ -151,7 +135,7 @@ export function createQueryExecutor(): QueryExecutor {
             if (computedField) {
               try {
                 row[fieldName] = await computedField.resolve(row, { auth, database });
-              } catch (_err) {
+              } catch {
                 row[fieldName] = null;
               }
             }
@@ -159,8 +143,7 @@ export function createQueryExecutor(): QueryExecutor {
         }
       }
 
-      // 7. Apply relational includes (LS-2)
-      if (descriptor.include && resource.relations) {
+      if (descriptor.include && resource.relations && rows.length > 0) {
         for (const includeKey of descriptor.include) {
           const rel = resource.relations[includeKey];
           if (!rel) continue;
@@ -168,18 +151,29 @@ export function createQueryExecutor(): QueryExecutor {
           const relResource = resources.find((r) => r.resource === rel.resource);
           if (!relResource) continue;
 
-          for (const row of rows) {
-            if (rel.type === "belongsTo") {
-              const fkValue = row[rel.foreignKey];
-              if (fkValue == null) { row[includeKey] = null; continue; }
-              const matchField = rel.matchOn ?? "id";
-              const [related] = await database.listByField(relResource, matchField, String(fkValue));
-              row[includeKey] = related ?? null;
-            } else if (rel.type === "hasMany") {
-              const fkValue = row["id"];
-              if (fkValue == null) { row[includeKey] = []; continue; }
-              const related = await database.listByField(relResource, rel.foreignKey, String(fkValue));
-              row[includeKey] = related;
+          if (rel.type === "belongsTo") {
+            const matchField = rel.matchOn ?? "id";
+            const fkValues = [...new Set(
+              rows.map((r) => r[rel.foreignKey]).filter((v) => v != null).map(String)
+            )];
+            let lookup: Map<string, Record<string, unknown>>;
+            if (matchField === "id") {
+              lookup = await database.getByIds(relResource, fkValues);
+            } else {
+              const relatedRows = await database.listByIds(relResource, matchField, fkValues);
+              lookup = new Map(relatedRows.map((r) => [String(r[matchField]), r]));
+            }
+            for (const row of rows) {
+              const fkVal = row[rel.foreignKey];
+              row[includeKey] = fkVal != null ? (lookup.get(String(fkVal)) ?? null) : null;
+            }
+          } else if (rel.type === "hasMany") {
+            const parentIds = rows.map((r) => r.id).filter((v) => v != null).map(String);
+            const allRelated = await database.listByIds(relResource, rel.foreignKey, parentIds);
+            for (const row of rows) {
+              row[includeKey] = allRelated.filter(
+                (r) => String(r[rel.foreignKey]) === String(row.id)
+              );
             }
           }
         }

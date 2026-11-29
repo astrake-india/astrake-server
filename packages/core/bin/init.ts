@@ -1,22 +1,24 @@
 #!/usr/bin/env bun
 /**
- * Lumora CLI — multi-command dispatcher
+ * @astrake/server CLI — multi-command dispatcher (`astrake-server`)
  *
  * Usage:
- *   lumora                         — show help
- *   lumora init                    — interactive project scaffolding wizard
- *   lumora migrate                 — apply all pending migrations (production deploy step)
- *   lumora migrate --status        — show applied/pending migration list
- *   lumora migrate --dry-run       — print SQL without applying
+ *   astrake-server                         — show help
+ *   astrake-server init                    — interactive project scaffolding wizard
+ *   astrake-server migrate                 — apply all pending migrations (production deploy step)
+ *   astrake-server migrate --status        — show applied/pending migration list
+ *   astrake-server migrate --dry-run       — print SQL without applying
+ *   astrake-server sfe-prep                — embed SQL migrations for Single File Executable builds
  */
 
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { runInitWizard } from "../src/init-wizard";
-import { LumoraMigrationEngine } from "../src/migrations";
-import { LumoraDatabase } from "../src/db";
-import { loadLumoraConfig } from "../src/config";
-import { LumoraEventEmitter } from "../src/events";
-import type { LumoraEventMap } from "../src/types";
+import { AstrakeMigrationEngine } from "../src/migrations";
+import { AstrakeDatabase } from "../src/db";
+import { loadAstrakeConfig } from "../src/config";
+import { AstrakeEventEmitter } from "../src/events";
+import type { AstrakeEventMap } from "../src/types";
 
 const args = process.argv.slice(2);
 const command = args[0] ?? "help";
@@ -39,8 +41,6 @@ switch (command) {
     break;
 }
 
-// ─── migrate ────────────────────────────────────────────────────────────────
-
 async function runMigrate(flags: string[]): Promise<void> {
   const isStatus = flags.includes("--status");
   const isDryRun = flags.includes("--dry-run");
@@ -48,7 +48,7 @@ async function runMigrate(flags: string[]): Promise<void> {
   const { db, config } = await connectFromCwd();
 
   try {
-    const engine = new LumoraMigrationEngine(db, config);
+    const engine = new AstrakeMigrationEngine(db, config);
 
     if (isStatus) {
       const { applied, pending } = await engine.status();
@@ -67,7 +67,7 @@ async function runMigrate(flags: string[]): Promise<void> {
         for (const name of pending) {
           console.log(`  • ${name}`);
         }
-        process.exit(1); // non-zero so CI knows there are pending migrations
+        process.exit(1);
       }
       return;
     }
@@ -85,7 +85,6 @@ async function runMigrate(flags: string[]): Promise<void> {
       return;
     }
 
-    // Default: apply all pending
     const results = await engine.applyPending();
     if (results.length === 0) {
       console.log("No pending migrations — database is up to date.");
@@ -97,56 +96,51 @@ async function runMigrate(flags: string[]): Promise<void> {
   }
 }
 
-// ─── helpers ────────────────────────────────────────────────────────────────
-
 async function connectFromCwd(): Promise<{
-  db: LumoraDatabase;
-  config: Awaited<ReturnType<typeof loadLumoraConfig>>;
+  db: AstrakeDatabase;
+  config: Awaited<ReturnType<typeof loadAstrakeConfig>>;
 }> {
   const cwd = process.cwd();
-  const configPath = path.join(cwd, "lumora.config.ts");
+  const configPath = path.join(cwd, "astrake.config.ts");
 
-  let config: Awaited<ReturnType<typeof loadLumoraConfig>>;
+  let config: Awaited<ReturnType<typeof loadAstrakeConfig>>;
   try {
-    config = await loadLumoraConfig(configPath, cwd);
+    config = await loadAstrakeConfig(configPath, cwd);
   } catch (err) {
-    console.error(`Could not load lumora.config.ts from ${cwd}:\n  ${String(err)}`);
+    console.error(`Could not load astrake.config.ts from ${cwd}:\n  ${String(err)}`);
     console.error("\nMake sure you are running this command from your project root.");
     process.exit(1);
   }
 
-  const events = new LumoraEventEmitter<LumoraEventMap>();
-  const db = new LumoraDatabase(config.database, events);
+  const events = new AstrakeEventEmitter<AstrakeEventMap>();
+  const db = new AstrakeDatabase(config.database, events);
   await db.connect();
   return { db, config };
 }
 
 function printHelp(): void {
   console.log(`
-Lumora CLI
+@astrake/server CLI (bin: astrake-server)
 
 Usage:
-  lumora init                       Interactive project scaffolding
-  lumora migrate                    Apply all pending migrations  (production pre-deploy)
-  lumora migrate --status           Show applied / pending migrations
-  lumora migrate --dry-run          Print SQL without applying
+  astrake-server init                       Interactive project scaffolding
+  astrake-server migrate                    Apply all pending migrations (production pre-deploy)
+  astrake-server migrate --status           Show applied / pending migrations
+  astrake-server migrate --dry-run          Print SQL without applying
+  astrake-server sfe-prep                   Embed *.sql migrations for SFE binary builds
 
-Run commands from your project root (where lumora.config.ts lives).
+Run commands from your project root (where astrake.config.ts lives).
 `);
 }
 
-// ─── sfe-prep ───────────────────────────────────────────────────────────────
-
-import { readdir, readFile, writeFile } from "node:fs/promises";
-
 async function runSfePrep(): Promise<void> {
   const cwd = process.cwd();
-  const configPath = path.join(cwd, "lumora.config.ts");
+  const configPath = path.join(cwd, "astrake.config.ts");
   let config;
   try {
-    config = await loadLumoraConfig(configPath, cwd);
+    config = await loadAstrakeConfig(configPath, cwd);
   } catch (err) {
-    console.error(`Could not load lumora.config.ts from ${cwd}:\n  ${String(err)}`);
+    console.error(`Could not load astrake.config.ts from ${cwd}:\n  ${String(err)}`);
     process.exit(1);
   }
 
@@ -165,7 +159,7 @@ async function runSfePrep(): Promise<void> {
   }
 
   const outPath = path.join(dir, "_migrations_embedded.ts");
-  const code = `// GENERATED BY LUMORA SFE-PREP
+  const code = `// GENERATED BY ASTRAKE-SERVER SFE-PREP
 export const embeddedFiles: Record<string, string> = ${JSON.stringify(payload, null, 2)};
 `;
   await writeFile(outPath, code, "utf8");

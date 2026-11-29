@@ -1,5 +1,13 @@
+import { timingSafeEqual } from "node:crypto";
 import type { Context } from "hono";
-import type { LumoraAuthConfig, LumoraAuthResult } from "./types";
+import type { AstrakeAuthConfig, AstrakeAuthResult } from "./types";
+
+function safeEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
 
 function base64UrlDecode(input: string): string {
   const normalized = input.replace(/-/g, "+").replace(/_/g, "/");
@@ -20,7 +28,7 @@ export interface SignJwtOptions {
 /**
  * Signs an HS256 JWT token using native Web Crypto HMAC SHA-256.
  */
-export async function signLumoraJwt(
+export async function signAstrakeJwt(
   payload: Record<string, unknown>,
   secret: string,
   options?: SignJwtOptions
@@ -68,7 +76,7 @@ export interface RotateTokensOptions {
 /**
  * Verifies a refresh token and rotates it into a new access + refresh token pair.
  */
-export async function rotateLumoraTokens(
+export async function rotateAstrakeTokens(
   refreshToken: string,
   options: RotateTokensOptions
 ): Promise<{ accessToken: string; refreshToken: string; claims: Record<string, unknown> }> {
@@ -89,7 +97,7 @@ export async function rotateLumoraTokens(
   delete baseClaims.token_use;
   delete baseClaims.type;
 
-  const accessToken = await signLumoraJwt(
+  const accessToken = await signAstrakeJwt(
     { ...baseClaims, jti: crypto.randomUUID(), token_use: "access", type: "access" },
     options.secret,
     {
@@ -99,7 +107,7 @@ export async function rotateLumoraTokens(
     }
   );
 
-  const nextRefreshToken = await signLumoraJwt(
+  const nextRefreshToken = await signAstrakeJwt(
     { ...baseClaims, jti: crypto.randomUUID(), token_use: "refresh", type: "refresh" },
     verifySecret,
     {
@@ -138,7 +146,7 @@ export async function verifyJwtToken(
   const signed = await crypto.subtle.sign("HMAC", key, encoder.encode(`${headerPart}.${payloadPart}`));
   const expectedSignature = Buffer.from(signed).toString("base64url");
 
-  if (expectedSignature !== signaturePart) {
+  if (!safeEqual(expectedSignature, signaturePart)) {
     throw new Error("Invalid JWT signature.");
   }
 
@@ -160,7 +168,7 @@ export async function verifyJwtToken(
   return claims;
 }
 
-export async function verifyLumoraJwt(
+export async function verifyAstrakeJwt(
   token: string,
   secret: string,
   clockSkewSeconds = 0
@@ -168,12 +176,12 @@ export async function verifyLumoraJwt(
   try {
     const claims = await verifyJwtToken(token, secret, clockSkewSeconds);
     return { claims };
-  } catch (err) {
+  } catch {
     return null;
   }
 }
 
-async function verifyJwt(token: string, config: Extract<LumoraAuthConfig, { mode: "jwt" }>): Promise<LumoraAuthResult> {
+async function verifyJwt(token: string, config: Extract<AstrakeAuthConfig, { mode: "jwt" }>): Promise<AstrakeAuthResult> {
   const claims = await verifyJwtToken(token, config.secret, config.clockSkewSeconds);
 
   if (config.issuer && claims.iss !== config.issuer) {
@@ -222,7 +230,6 @@ async function verifyJwt(token: string, config: Extract<LumoraAuthConfig, { mode
     token,
     claims,
     roles,
-    // LS-9: extract scope from JWT claims for store-scoped permission enforcement
     scope: Object.keys(extractedScope).length > 0 ? extractedScope : undefined
   };
 }
@@ -235,9 +242,9 @@ async function verifyJwt(token: string, config: Extract<LumoraAuthConfig, { mode
  */
 export async function resolveAuthFromContext(
   c: Context,
-  auth: LumoraAuthConfig,
+  auth: AstrakeAuthConfig,
   tokenOverride?: string
-): Promise<LumoraAuthResult | undefined> {
+): Promise<AstrakeAuthResult | undefined> {
   if (auth.mode === "disabled") {
     return undefined;
   }
@@ -262,7 +269,7 @@ export async function resolveAuthFromContext(
   const token = headerValue.startsWith("Bearer ") ? headerValue.slice(7) : headerValue;
 
   if (auth.mode === "static") {
-    if (token !== auth.token) {
+    if (!safeEqual(token, auth.token)) {
       throw new Error("Invalid static token.");
     }
 

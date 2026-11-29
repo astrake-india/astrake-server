@@ -2,12 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { mkdtemp, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { scaffoldLumoraProject } from "../src/init-wizard";
+import { scaffoldAstrakeProject } from "../src/init-wizard";
 
-describe("scaffoldLumoraProject", () => {
-  test("creates lumora config and routes in an empty directory", async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), "lumora-init-"));
-    await scaffoldLumoraProject(
+describe("scaffoldAstrakeProject", () => {
+  test("creates astrake config and routes in an empty directory", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "astrake-init-"));
+    await scaffoldAstrakeProject(
       dir,
       {
         projectName: "demo-app",
@@ -24,9 +24,9 @@ describe("scaffoldLumoraProject", () => {
       false
     );
 
-    const config = await readFile(path.join(dir, "lumora.config.ts"), "utf8");
+    const config = await readFile(path.join(dir, "astrake.config.ts"), "utf8");
     const route = await readFile(path.join(dir, "routes", "company.ts"), "utf8");
-    expect(config).toContain("defineLumoraConfig");
+    expect(config).toContain("defineAstrakeConfig");
     expect(route).toContain('resource: "company"');
   });
 });

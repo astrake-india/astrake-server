@@ -2,10 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { initLumora } from "../src/runtime";
+import { initAstrakeServer } from "../src/runtime";
 
 async function createSearchableApp() {
-  const root = await mkdtemp(path.join(os.tmpdir(), "lumora-search-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "astrake-search-"));
   const routesDir = path.join(root, "routes");
   await mkdir(routesDir, { recursive: true });
   await writeFile(
@@ -22,7 +22,7 @@ async function createSearchableApp() {
 };`
   );
 
-  const lumora = await initLumora({
+  const server = await initAstrakeServer({
     name: "fixture",
     mode: "development",
     api: { base: "/api", version: "v1" },
@@ -38,49 +38,49 @@ async function createSearchableApp() {
     { name: "Gold Necklace", sku: "GN-001", category: "necklaces" },
     { name: "Diamond Pendant", sku: "DP-001", category: "pendants" }
   ]) {
-    await lumora.app.request("/api/v1/product", {
+    await server.app.request("/api/v1/product", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(item)
     });
   }
 
-  return { root, lumora };
+  return { root, server };
 }
 
 describe("Search", () => {
   test("?search= filters on searchable fields", async () => {
-    const { lumora } = await createSearchableApp();
+    const { server } = await createSearchableApp();
 
-    const res = await lumora.app.request("/api/v1/product?search=Gold");
+    const res = await server.app.request("/api/v1/product?search=Gold");
     const body = await res.json() as any;
     expect(res.status).toBe(200);
     expect(body.data.length).toBe(2);
     expect(body.data.every((r: any) => r.name.includes("Gold") || r.sku.includes("Gold"))).toBe(true);
 
-    await lumora.close();
+    await server.close();
   });
 
   test("?search= with no matches returns empty", async () => {
-    const { lumora } = await createSearchableApp();
+    const { server } = await createSearchableApp();
 
-    const res = await lumora.app.request("/api/v1/product?search=Platinum");
+    const res = await server.app.request("/api/v1/product?search=Platinum");
     const body = await res.json() as any;
     expect(res.status).toBe(200);
     expect(body.data.length).toBe(0);
     expect(body.total).toBe(0);
 
-    await lumora.close();
+    await server.close();
   });
 
   test("?search= combined with filter", async () => {
-    const { lumora } = await createSearchableApp();
+    const { server } = await createSearchableApp();
 
-    const res = await lumora.app.request("/api/v1/product?search=Ring&category=rings");
+    const res = await server.app.request("/api/v1/product?search=Ring&category=rings");
     const body = await res.json() as any;
     expect(res.status).toBe(200);
     expect(body.data.length).toBe(2);
 
-    await lumora.close();
+    await server.close();
   });
 });

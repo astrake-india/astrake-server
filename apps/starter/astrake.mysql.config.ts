@@ -1,13 +1,13 @@
-import { defineLumoraConfig } from "@astrake/lumora-server";
+import { defineAstrakeConfig } from "@astrake/server";
 
-export default defineLumoraConfig({
-  name: "lumora-todo-mysql",
+export default defineAstrakeConfig({
+  name: "astrake-todo-mysql",
   mode: "development",
   api:  { base: "/api", version: "v1" },
   auth: { mode: "disabled" },
   database: {
     client: "mysql",
-    url: process.env.MYSQL_URL ?? "mysql://root:root@localhost:3306/lumora_todo",
+    url: process.env.MYSQL_URL ?? "mysql://root:root@localhost:3306/astrake_todo",
   },
   routes: {
     dir: "./src/resources"

@@ -1,4 +1,4 @@
-import { copyFile, mkdir, readdir, stat, unlink } from "node:fs/promises";
+import { copyFile, mkdir, readdir, unlink } from "node:fs/promises";
 import path from "node:path";
 
 export interface SqliteBackupOptions {
@@ -6,17 +6,21 @@ export interface SqliteBackupOptions {
   maxRetainedBackups?: number;
 }
 
+function normalizeSqlitePath(url: string): string {
+  if (url.startsWith("sqlite://")) return url.slice(9);
+  if (url.startsWith("file://")) return url.slice(7);
+  if (url.startsWith("file:")) return url.slice(5);
+  return url;
+}
+
 export async function backupSqliteDatabase(
   url: string,
   logger?: { event: (cat: string, msg: string) => void },
   options?: SqliteBackupOptions
 ): Promise<string | undefined> {
-  let dbPath = url;
-  if (dbPath.startsWith("sqlite://")) {
-    dbPath = dbPath.slice(9);
-  }
+  const dbPath = normalizeSqlitePath(url);
 
-  if (dbPath === ":memory:" || !dbPath) {
+  if (dbPath === ":memory:" || dbPath.includes("mode=memory") || !dbPath) {
     return undefined;
   }
 
@@ -26,7 +30,9 @@ export async function backupSqliteDatabase(
     const name = path.basename(dbPath, ext);
     const targetDir = path.dirname(dbPath);
 
-    await mkdir(targetDir, { recursive: true });
+    if (targetDir && targetDir !== ".") {
+      await mkdir(targetDir, { recursive: true });
+    }
     const backupPath = path.join(targetDir, `${name}_backup_${timestamp}${ext}`);
 
     let vacuumSucceeded = false;
@@ -77,11 +83,8 @@ export async function restoreSqliteBackup(
   backupPath: string,
   logger?: { event: (cat: string, msg: string) => void }
 ): Promise<void> {
-  let dbPath = url;
-  if (dbPath.startsWith("sqlite://")) {
-    dbPath = dbPath.slice(9);
-  }
-  if (dbPath === ":memory:" || !dbPath) return;
+  const dbPath = normalizeSqlitePath(url);
+  if (dbPath === ":memory:" || dbPath.includes("mode=memory") || !dbPath) return;
 
   await copyFile(backupPath, dbPath);
   try { await unlink(`${dbPath}-wal`); } catch {}

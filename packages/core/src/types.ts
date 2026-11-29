@@ -1,9 +1,9 @@
 import type { BunWebSocketHandler } from "hono/bun";
 import type { Hono, Context } from "hono";
-import type { LumoraEmailConfig, LumoraEmailService } from "./email";
-import type { LumoraAIConfig, LumoraAIService, LumoraAIChatMessage, AIUsageSummary } from "./ai";
+import type { AstrakeEmailConfig, AstrakeEmailService } from "./email";
+import type { AstrakeAIConfig, AstrakeAIService, AstrakeAIChatMessage, AIUsageSummary } from "./ai";
 
-export type LumoraMode = "development" | "production" | "test";
+export type AstrakeMode = "development" | "production" | "test";
 
 export type FilterOperator =
   | "eq" | "neq" | "gt" | "gte" | "lt" | "lte"
@@ -33,10 +33,9 @@ export interface ResourceField {
   fileOptions?: FileFieldOptions;  // only used when type is "file" or "file[]"
 }
 
-// LS-1: Computed / Virtual Fields
 export interface ComputedFieldContext {
-  auth?: LumoraAuthResult;
-  database: import("./db").LumoraDatabase;
+  auth?: AstrakeAuthResult;
+  database: import("./db").AstrakeDatabase;
 }
 
 export interface ComputedFieldDef {
@@ -47,7 +46,6 @@ export interface ComputedFieldDef {
 
 export type ComputedFields = Record<string, ComputedFieldDef>;
 
-// LS-2: Relational Joins
 export interface ResourceRelation {
   resource: string;             // name of the related resource
   foreignKey: string;           // for belongsTo: FK field on THIS resource; for hasMany: FK field on the RELATED resource
@@ -55,7 +53,6 @@ export interface ResourceRelation {
   matchOn?: string;             // field on the RELATED resource to match FK against (default: "id")
 }
 
-// LS-4: Bulk Operations
 export interface BulkResult {
   success: boolean;
   id?: string;
@@ -63,7 +60,6 @@ export interface BulkResult {
   error?: string;
 }
 
-// LS-5: CSV Export
 export interface ResourceExportCsvOptions {
   columns?: string[];   // explicit column list; defaults to all non-hidden schema fields
   filename?: string;    // download filename; defaults to "{resource}-export.csv"
@@ -90,9 +86,9 @@ export interface ResourceAuth {
 export interface ResourceHookContext<TFields extends ResourceFields = ResourceFields> {
   input: Record<string, unknown>;
   id?: string;
-  auth?: LumoraAuthResult;
+  auth?: AstrakeAuthResult;
   resource: ResourceSchema<TFields>;
-  database: import("./db").LumoraDatabase;
+  database: import("./db").AstrakeDatabase;
 }
 
 export interface ResourceHooks<TFields extends ResourceFields = ResourceFields> {
@@ -106,7 +102,6 @@ export interface ResourceHooks<TFields extends ResourceFields = ResourceFields> 
 
 export type ResourceMethod = "GET_LIST" | "GET_ONE" | "POST" | "PUT" | "PATCH" | "DELETE";
 
-// LS-9: Store-scoped permissions
 export interface ResourceScope {
   /** The field on this resource (and in auth.scope) that carries the scope value. */
   field: string;
@@ -114,9 +109,8 @@ export interface ResourceScope {
 
 export interface ResourcePermissions {
   roles?: string[];
-  allow?: (auth: LumoraAuthResult, method: ResourceMethod) => boolean | Promise<boolean>;
-  allowRecord?: (auth: LumoraAuthResult, record: Record<string, unknown>) => boolean | Promise<boolean>;
-  // LS-9: restrict list/read/write to records matching auth.scope[field]
+  allow?: (auth: AstrakeAuthResult, method: ResourceMethod) => boolean | Promise<boolean>;
+  allowRecord?: (auth: AstrakeAuthResult, record: Record<string, unknown>) => boolean | Promise<boolean>;
   scope?: ResourceScope;
 }
 
@@ -145,7 +139,7 @@ export interface AuditChainVerifyResult {
   actualHash?: string;
 }
 
-export type LumoraSqlTransaction = import("bun").TransactionSQL;
+export type AstrakeSqlTransaction = import("bun").TransactionSQL;
 
 export interface ResourceMeta {
   title?: string;
@@ -160,30 +154,30 @@ export interface ResourceMeta {
 export type ResourceFields = Record<string, ResourceField>;
 
 /**
- * Schema definition for a Lumora resource.
- * 
+ * Schema definition for an `@astrake/server` resource.
+ *
  * @example
  * ```typescript
- * import { defineResource } from "@astrake/lumora-server";
- * 
+ * import { defineResource } from "@astrake/server";
+ *
  * export default defineResource({
  *   resource: "users",
  *   fields: {
  *     name: { type: "string", required: true, searchable: true },
  *     email: { type: "string", required: true, unique: true },
  *     role: { type: "string", default: "user" },
- *     avatar: { type: "file", accept: ["image/*"] }
+ *     avatar: { type: "file", fileOptions: { accept: ["image/*"] } }
  *   },
  *   relations: {
  *     posts: { resource: "posts", foreignKey: "author_id", type: "hasMany" }
  *   },
  *   computed: {
- *     initials: { type: "string", resolve: (r) => r.name[0] }
+ *     initials: { type: "string", resolve: (r) => String(r.name ?? "")[0] ?? "" }
  *   },
  *   audit: true,
  *   permissions: {
  *     scope: { field: "tenant_id" },
- *     roles: { "POST": ["admin"] }
+ *     roles: ["admin"]
  *   },
  *   rateLimit: { max: 10, windowMs: 60000 }
  * });
@@ -212,13 +206,9 @@ export interface ResourceSchema<TFields extends ResourceFields = ResourceFields>
     /** Set true to completely bypass global rate limiting for this resource. */
     disabled?: boolean;
   };
-  // LS-1: computed virtual fields (resolved on read, never stored)
   computed?: ComputedFields;
-  // LS-2: relational joins (resolved via ?include= query param)
   relations?: Record<string, ResourceRelation>;
-  // LS-4: bulk create operations
   bulk?: { transactional?: boolean };
-  // LS-5: CSV export endpoint
   export?: ResourceExportConfig;
   updateMethod?: "put" | "patch" | "both";
 }
@@ -234,17 +224,17 @@ export interface JwtClaimMapping {
   roles?: string;
   /** Claim key for primary tenant identifier (default: "tenant_id") */
   tenantId?: string;
-  /** Additional claim keys to extract into LumoraAuthResult.scope */
+  /** Additional claim keys to extract into AstrakeAuthResult.scope */
   scopes?: string[];
 }
 
 /**
  * Configuration for authentication.
- * 
+ *
  * @example
  * ```typescript
- * auth: { 
- *   mode: "jwt", 
+ * auth: {
+ *   mode: "jwt",
  *   secret: process.env.JWT_SECRET!,
  *   customClaims: { fields: ["tenant_id"] },
  *   afterVerify: async (auth, c) => {
@@ -253,7 +243,7 @@ export interface JwtClaimMapping {
  * }
  * ```
  */
-export type LumoraAuthConfig = {
+export type AstrakeAuthConfig = {
   protectedPaths?: string[];
   publicPaths?: string[];
 } & (
@@ -261,9 +251,9 @@ export type LumoraAuthConfig = {
   | { mode: "static"; token: string; header?: string }
   | {
       mode: "custom";
-      verify: (c: Context) => Promise<LumoraAuthResult | null | undefined> | LumoraAuthResult | null | undefined;
+      verify: (c: Context) => Promise<AstrakeAuthResult | null | undefined> | AstrakeAuthResult | null | undefined;
       afterVerify?: (
-        auth: import("./types").LumoraAuthResult,
+        auth: import("./types").AstrakeAuthResult,
         c: import("hono").Context
       ) => Promise<Response | void> | Response | void;
     }
@@ -277,20 +267,18 @@ export type LumoraAuthConfig = {
       claimMapping?: JwtClaimMapping;
       /**
        * Declare additional JWT payload fields that your application embeds.
-       * These fields already pass through in LumoraAuthResult.claims.
-       * This declaration is for documentation and future tooling purposes.
+       * These fields already pass through in AstrakeAuthResult.claims.
        */
       customClaims?: {
         fields: string[];
       };
       /**
-       * Called after Lumora successfully verifies a JWT. Receives the resolved
+       * Called after `@astrake/server` successfully verifies a JWT. Receives the resolved
        * auth result and the Hono context. If this function returns a Response,
-       * that response is returned to the client immediately (the request is aborted).
-       * Returning void (or undefined) allows the request to proceed normally.
+       * that response is returned to the client immediately.
        */
       afterVerify?: (
-        auth: import("./types").LumoraAuthResult,
+        auth: import("./types").AstrakeAuthResult,
         c: import("hono").Context
       ) => Promise<Response | void> | Response | void;
     }
@@ -311,26 +299,8 @@ export interface SqlitePragmasConfig {
 
 /**
  * Configuration for database connections.
- * 
- * @example
- * ```typescript
- * // PostgreSQL with pooling and schema
- * database: {
- *   client: "postgresql",
- *   url: "postgres://user:pass@localhost:5432/db",
- *   schema: "public",
- *   pool: { min: 2, max: 10 }
- * }
- * 
- * // SQLite with auto-backup
- * database: {
- *   client: "sqlite",
- *   url: "./app.db",
- *   autoBackup: true
- * }
- * ```
  */
-export type LumoraDatabaseConfig =
+export type AstrakeDatabaseConfig =
   | {
       client: "sqlite";
       url: string;
@@ -364,15 +334,14 @@ export type LumoraDatabaseConfig =
       statementTimeoutMs?: number;
     };
 
-// LS-8: Scheduled tasks (Bun.cron-based, no external deps)
 export interface SchedulerContext {
-  database: import("./db").LumoraDatabase;
-  logger: import("./logger").LumoraLogger;
+  database: import("./db").AstrakeDatabase;
+  logger: import("./logger").AstrakeLogger;
 }
 
-export interface LumoraScheduledTask {
+export interface AstrakeScheduledTask {
   name: string;
-  // Standard 5-field cron expression (e.g. "0/5 * * * *" for every 5 minutes)
+  /** Standard 5-field cron expression (e.g. "0/5 * * * *" for every 5 minutes) */
   cron: string;
   log?: boolean;
   handler: (ctx: SchedulerContext) => Promise<void>;
@@ -387,21 +356,11 @@ export interface LumoraScheduledTask {
 
 /**
  * Configuration for the migration engine.
- * 
- * @example
- * ```typescript
- * migrations: {
- *   dir: "./migrations",
- *   mode: "auto",
- *   blockDestructive: true,
- *   embeddedFiles: {} // used for SFE
- * }
- * ```
  */
-export interface LumoraMigrationsConfig {
+export interface AstrakeMigrationsConfig {
   /**
    * Directory containing *.sql migration files.
-   * Relative to lumora.config.ts location. Default: "migrations"
+   * Relative to astrake.config.ts location. Default: "migrations"
    */
   dir?: string;
   /**
@@ -420,31 +379,31 @@ export interface LumoraMigrationsConfig {
 }
 
 /**
- * Configuration schema for the Lumora Server.
- * 
+ * Configuration schema for `@astrake/server`.
+ *
  * @example
  * ```typescript
- * import { defineLumoraConfig } from "@astrake/lumora-server";
- * 
- * export default defineLumoraConfig({
+ * import { defineAstrakeConfig } from "@astrake/server";
+ *
+ * export default defineAstrakeConfig({
  *   name: "my-app",
  *   mode: "development",
  *   api: { base: "/api", version: "v1" },
  *   database: { client: "postgresql", url: process.env.PG_URL! },
  *   auth: { mode: "jwt", secret: process.env.JWT_SECRET! },
- *   routes: { dir: "./routes" },
+ *   routes: { dir: "./src/resources" },
  *   migrations: { dir: "./migrations" },
  *   realtime: { enabled: true },
  *   rateLimit: { enabled: true, max: 100, windowMs: 60000, store: "memory" },
  *   schedule: [
- *     { name: "sync", cron: "0 8 * * *", handler: async (ctx) => {} }
+ *     { name: "sync", cron: "0 8 * * *", handler: async (_ctx) => {} }
  *   ]
  * });
  * ```
  */
-export interface LumoraConfig {
+export interface AstrakeConfig {
   name: string;
-  mode: LumoraMode;
+  mode: AstrakeMode;
   server?: {
     port?: number;
   };
@@ -452,12 +411,12 @@ export interface LumoraConfig {
     base: string;
     version: string;
   };
-  auth: LumoraAuthConfig;
-  database: LumoraDatabaseConfig;
+  auth: AstrakeAuthConfig;
+  database: AstrakeDatabaseConfig;
   routes?: {
     dir: string;
   };
-  // Inline resources for programmatic usage or testing (bypasses file-based route loading)
+  /** Inline resources for programmatic usage or testing (bypasses file-based route loading) */
   resources?: DefineResourceResult[];
   docs?: {
     enabled?: boolean;
@@ -477,8 +436,8 @@ export interface LumoraConfig {
     enabled?: boolean;
     path?: string;
   };
-  email?: LumoraEmailConfig;
-  ai?: LumoraAIConfig;
+  email?: AstrakeEmailConfig;
+  ai?: AstrakeAIConfig;
   logging?: {
     level?: "silent" | "minimal" | "verbose";
   };
@@ -497,15 +456,12 @@ export interface LumoraConfig {
     enabled?: boolean;
     tenantIdField?: string;
   };
-  // LS-3: file upload configuration
   upload?: {
     dir: string;          // local directory to write uploaded files
-    serveAt?: string;     // URL prefix to serve files (default: /__lumora/uploads)
+    serveAt?: string;     // URL prefix to serve files (default: /__astrake/uploads)
   };
-  // LS-8: declarative scheduled tasks
-  schedule?: LumoraScheduledTask[];
-  // Migration system config
-  migrations?: LumoraMigrationsConfig;
+  schedule?: AstrakeScheduledTask[];
+  migrations?: AstrakeMigrationsConfig;
   /** Enable SHA-256 cryptographic hash chaining on _audit_logs globally */
   auditHashChain?: boolean;
   rateLimit?: {
@@ -516,9 +472,11 @@ export interface LumoraConfig {
   };
 }
 
-export interface ResolvedLumoraConfig extends Omit<LumoraConfig, "database"> {
+export type AstrakeServerConfig = AstrakeConfig;
+
+export interface ResolvedAstrakeConfig extends Omit<AstrakeConfig, "database"> {
   rootDir: string;
-  database: LumoraDatabaseConfig & { autoBackup: boolean };
+  database: AstrakeDatabaseConfig & { autoBackup: boolean };
   server: {
     port: number;
   };
@@ -566,13 +524,12 @@ export interface ResolvedLumoraConfig extends Omit<LumoraConfig, "database"> {
   };
 }
 
-export interface LumoraAuthResult {
+export interface AstrakeAuthResult {
   subject: string;
   strategy: "jwt" | "static" | "custom";
   token: string;
   claims?: Record<string, unknown>;
   roles?: string[];
-  // LS-9: scope values extracted from JWT claims (e.g. { store_id: "store-kolkata" })
   scope?: Record<string, unknown>;
   scopes?: Record<string, unknown>;
 }
@@ -600,8 +557,8 @@ export interface TransactionEventPayload {
   sql: string;
 }
 
-export interface LumoraEventMap {
-  "lifecycle:init": { config: ResolvedLumoraConfig };
+export interface AstrakeEventMap {
+  "lifecycle:init": { config: ResolvedAstrakeConfig };
   "lifecycle:ready": { resources: string[] };
   "lifecycle:close": { name: string };
   "db:transaction:before": TransactionEventPayload;
@@ -614,7 +571,6 @@ export interface LumoraEventMap {
   "resource:delete:before": ResourceEventPayload;
   "resource:delete:after": ResourceEventPayload;
   "realtime:message": ResourceEventPayload;
-  // LS-6: per-resource namespaced events (resource:{name}:afterCreate etc.)
   [key: `resource:${string}:afterCreate`]: ResourceEventPayload;
   [key: `resource:${string}:afterUpdate`]: ResourceEventPayload;
   [key: `resource:${string}:afterDelete`]: ResourceEventPayload;
@@ -641,11 +597,10 @@ export type SseAuthOptions = (
   scope?: { field: string; value: unknown };
 };
 
-export interface LumoraRealtime {
+export interface AstrakeRealtime {
   publish(payload: ResourceEventPayload): void;
   publishToTenant(tenantId: string, topic: string, data: unknown): void;
   subscribe(resource: string, listener: (payload: ResourceEventPayload) => void): () => void;
-  // LS-7: broadcast a custom event to all connected clients on a topic
   broadcast(topic: string, data: unknown): void;
   createSseResponse(resource: string, c?: Context, options?: SseAuthOptions): Response | Promise<Response>;
   createTenantSseResponse(
@@ -683,24 +638,22 @@ export interface MountModuleOptions {
   };
 }
 
-export interface LumoraInstance {
+export interface AstrakeInstance {
   app: Hono<any>;
   fetch: (request: Request, server?: Bun.Server<any>) => Response | Promise<Response>;
   websocket: BunWebSocketHandler<any>;
-  config: ResolvedLumoraConfig;
-  events: TypedEventEmitter<LumoraEventMap>;
-  realtime: LumoraRealtime;
+  config: ResolvedAstrakeConfig;
+  events: TypedEventEmitter<AstrakeEventMap>;
+  realtime: AstrakeRealtime;
   docs: {
     openapi: OpenApiDocument;
     path: string;
     openApiPath: string;
   };
-  email?: LumoraEmailService;
-  ai?: LumoraAIService;
-  database: import("./db").LumoraDatabase;
-  // LS-8: scheduler handle for graceful shutdown
+  email?: AstrakeEmailService;
+  ai?: AstrakeAIService;
+  database: import("./db").AstrakeDatabase;
   scheduler?: { stop: () => Promise<void> | void };
-  // LS-11: structured query executor
   query: import("./query").QueryExecutor;
   /** All loaded resource definitions (inline or file-based). */
   resources: DefineResourceResult[];
@@ -725,19 +678,19 @@ export interface AuditLogOpts {
   after?: Record<string, unknown>;
   /** Strategy label written to actor_strategy. Defaults to "procedural". */
   actorStrategy?: "jwt" | "static" | "procedural" | (string & {});
-  /** @deprecated Use before/after instead. Still accepted for backwards compat — both old_value and new_value will be set to this. */
+  /** @deprecated Use before/after instead. */
   details?: Record<string, unknown>;
 }
 
-export interface LumoraModuleContext {
-  db: import("./db").LumoraDatabase;
-  auth: LumoraAuthConfig;
-  ai?: LumoraAIService;
-  realtime?: LumoraRealtime;
+export interface AstrakeModuleContext {
+  db: import("./db").AstrakeDatabase;
+  auth: AstrakeAuthConfig;
+  ai?: AstrakeAIService;
+  realtime?: AstrakeRealtime;
   logAudit: (opts: AuditLogOpts, options?: { strict?: boolean; hashChain?: boolean }) => Promise<void> | void;
 }
 
-export interface LumoraPrincipal {
+export interface AstrakePrincipal {
   id: string;
   subject: string;
   roles: string[];
@@ -746,7 +699,7 @@ export interface LumoraPrincipal {
   claims?: Record<string, unknown>;
 }
 
-export interface LumoraEnvelope<T> {
+export interface AstrakeEnvelope<T> {
   ok: boolean;
   data?: T;
   meta?: Record<string, unknown>;
@@ -758,14 +711,12 @@ export interface LumoraEnvelope<T> {
   requestId: string;
 }
 
-export type LumoraHonoVariables = {
-  user: LumoraPrincipal;
+export type AstrakeHonoVariables = {
+  user: AstrakePrincipal;
   userRole: string;
   requestId: string;
-  db: import("./db").LumoraDatabase;
+  db: import("./db").AstrakeDatabase;
   logAudit: (opts: AuditLogOpts, options?: { strict?: boolean; hashChain?: boolean }) => Promise<void> | void;
-  lumoraJson: <T>(data: T, status?: number) => Response;
-  lumoraError: (message: string, status?: number) => Response;
   ok: {
     <T>(data: T): Response & import("hono").TypedResponse<{ ok: boolean; data: T; requestId: string }, 200, "json">;
     <T, M extends Record<string, unknown>>(data: T, meta: M): Response & import("hono").TypedResponse<{ ok: boolean; data: T; meta: M; requestId: string }, 200, "json">;
@@ -786,9 +737,9 @@ export interface TypedEventEmitter<TMap extends object> {
   emit<TKey extends keyof TMap>(event: TKey, payload: TMap[TKey]): void;
 }
 
-export class LumoraDuplicateError extends Error {
+export class AstrakeDuplicateError extends Error {
   constructor(message: string) {
     super(message);
-    this.name = "LumoraDuplicateError";
+    this.name = "AstrakeDuplicateError";
   }
 }

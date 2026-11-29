@@ -2,10 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { initLumora } from "../src/runtime";
+import { initAstrakeServer } from "../src/runtime";
 
 async function createFixtureApp() {
-  const root = await mkdtemp(path.join(os.tmpdir(), "lumora-patch-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "astrake-patch-"));
   const routesDir = path.join(root, "routes");
   await mkdir(routesDir, { recursive: true });
   await writeFile(
@@ -41,7 +41,7 @@ async function createFixtureApp() {
 };`
   );
 
-  const lumora = await initLumora({
+  const server = await initAstrakeServer({
     name: "fixture",
     mode: "development",
     api: { base: "/api", version: "v1" },
@@ -50,21 +50,21 @@ async function createFixtureApp() {
     routes: { dir: routesDir }
   });
 
-  return { root, lumora };
+  return { root, server };
 }
 
 describe("PATCH route", () => {
   test("PATCH partially updates a record", async () => {
-    const { lumora } = await createFixtureApp();
+    const { server } = await createFixtureApp();
 
-    const createRes = await lumora.app.request("/api/v1/post", {
+    const createRes = await server.app.request("/api/v1/post", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ title: "Original", body: "Content", published: false })
     });
     const created = (await createRes.json() as any).data;
 
-    const patchRes = await lumora.app.request(`/api/v1/post/${created.id}`, {
+    const patchRes = await server.app.request(`/api/v1/post/${created.id}`, {
       method: "PATCH",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ title: "Updated" })
@@ -76,25 +76,25 @@ describe("PATCH route", () => {
     expect(patched.body).toBe("Content");
     expect(patched.published).toBe(false);
 
-    await lumora.close();
+    await server.close();
   });
 
   test("PATCH on non-existent record returns 404", async () => {
-    const { lumora } = await createFixtureApp();
+    const { server } = await createFixtureApp();
 
-    const patchRes = await lumora.app.request("/api/v1/post/nonexistent", {
+    const patchRes = await server.app.request("/api/v1/post/nonexistent", {
       method: "PATCH",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ title: "Nope" })
     });
     expect(patchRes.status).toBe(404);
 
-    await lumora.close();
+    await server.close();
   });
 
   test("updateMethod: 'put' restricts PATCH route", async () => {
-    const { lumora } = await createFixtureApp();
-    const patchRes = await lumora.app.request("/api/v1/put_only/1", {
+    const { server } = await createFixtureApp();
+    const patchRes = await server.app.request("/api/v1/put_only/1", {
       method: "PATCH",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ title: "Nope" })
@@ -102,19 +102,19 @@ describe("PATCH route", () => {
     expect(patchRes.status).toBe(404);
     expect(await patchRes.text()).not.toContain('"ok":false');
 
-    const putRes = await lumora.app.request("/api/v1/put_only/1", {
+    const putRes = await server.app.request("/api/v1/put_only/1", {
       method: "PUT",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ title: "Yes" })
     });
     expect(putRes.status).toBe(404);
     expect(await putRes.text()).toContain('"ok":false');
-    await lumora.close();
+    await server.close();
   });
 
   test("updateMethod: 'patch' restricts PUT route", async () => {
-    const { lumora } = await createFixtureApp();
-    const putRes = await lumora.app.request("/api/v1/patch_only/1", {
+    const { server } = await createFixtureApp();
+    const putRes = await server.app.request("/api/v1/patch_only/1", {
       method: "PUT",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ title: "Nope" })
@@ -122,13 +122,13 @@ describe("PATCH route", () => {
     expect(putRes.status).toBe(404);
     expect(await putRes.text()).not.toContain('"ok":false');
 
-    const patchRes = await lumora.app.request("/api/v1/patch_only/1", {
+    const patchRes = await server.app.request("/api/v1/patch_only/1", {
       method: "PATCH",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ title: "Yes" })
     });
     expect(patchRes.status).toBe(404);
     expect(await patchRes.text()).toContain('"ok":false');
-    await lumora.close();
+    await server.close();
   });
 });

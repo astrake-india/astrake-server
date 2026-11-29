@@ -2,13 +2,13 @@ import { describe, expect, test, beforeAll, afterAll } from "bun:test";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { initLumora } from "../src/runtime";
-import type { LumoraInstance } from "../src/types";
+import { initAstrakeServer } from "../src/runtime";
+import type { AstrakeInstance } from "../src/types";
 
-let lumora: LumoraInstance;
+let server: AstrakeInstance;
 
 beforeAll(async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "lumora-bulk-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "astrake-bulk-"));
   const routesDir = path.join(root, "routes");
   await mkdir(routesDir, { recursive: true });
 
@@ -39,7 +39,7 @@ beforeAll(async () => {
 };`
   );
 
-  lumora = await initLumora({
+  server = await initAstrakeServer({
     name: "bulk-test",
     mode: "development",
     api: { base: "/api", version: "v1" },
@@ -50,12 +50,12 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await lumora?.close();
+  await server?.close();
 });
 
 describe("Bulk Operations (LS-4)", () => {
   test("createBulk inserts all records and returns success results", async () => {
-    const bomResource = (lumora as any).resources?.find?.((r: any) => r.resource === "bom-line");
+    const bomResource = (server as any).resources?.find?.((r: any) => r.resource === "bom-line");
     if (!bomResource) return;
 
     const inputs = [
@@ -63,7 +63,7 @@ describe("Bulk Operations (LS-4)", () => {
       { bom_id: "bom-1", material: "Silver", quantity: 5 },
       { bom_id: "bom-1", material: "Diamond", quantity: 2 },
     ];
-    const results = await lumora.database.createBulk(bomResource, inputs);
+    const results = await server.database.createBulk(bomResource, inputs);
     expect(results).toHaveLength(3);
     for (const r of results) {
       expect(r.success).toBe(true);
@@ -73,20 +73,20 @@ describe("Bulk Operations (LS-4)", () => {
   });
 
   test("createBulk returns empty array for empty input", async () => {
-    const bomResource = (lumora as any).resources?.find?.((r: any) => r.resource === "bom-line");
+    const bomResource = (server as any).resources?.find?.((r: any) => r.resource === "bom-line");
     if (!bomResource) return;
-    const results = await lumora.database.createBulk(bomResource, []);
+    const results = await server.database.createBulk(bomResource, []);
     expect(results).toHaveLength(0);
   });
 
   test("createBulk non-transactional: partial success on unique violation", async () => {
-    const bomNtResource = (lumora as any).resources?.find?.((r: any) => r.resource === "bom-line-nt");
+    const bomNtResource = (server as any).resources?.find?.((r: any) => r.resource === "bom-line-nt");
     if (!bomNtResource) return;
 
     // Insert seed record
-    await lumora.database.create(bomNtResource, { bom_id: "b1", material: "Gold", quantity: 1, code: "GOLD-001" });
+    await server.database.create(bomNtResource, { bom_id: "b1", material: "Gold", quantity: 1, code: "GOLD-001" });
 
-    const results = await lumora.database.createBulk(bomNtResource, [
+    const results = await server.database.createBulk(bomNtResource, [
       { bom_id: "b1", material: "Silver", quantity: 2, code: "SILVER-001" }, // should succeed
       { bom_id: "b1", material: "Gold-dup", quantity: 1, code: "GOLD-001" }, // unique violation
     ]);
@@ -96,7 +96,7 @@ describe("Bulk Operations (LS-4)", () => {
   });
 
   test("POST /bulk returns 400 for missing records array", async () => {
-    const res = await lumora.app.request("/api/v1/bom-line/bulk", {
+    const res = await server.app.request("/api/v1/bom-line/bulk", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({}),
@@ -108,7 +108,7 @@ describe("Bulk Operations (LS-4)", () => {
   });
 
   test("POST /bulk creates multiple records and returns per-record results", async () => {
-    const res = await lumora.app.request("/api/v1/bom-line/bulk", {
+    const res = await server.app.request("/api/v1/bom-line/bulk", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -127,7 +127,7 @@ describe("Bulk Operations (LS-4)", () => {
   });
 
   test("POST /bulk transactional: returns 400 validation error without DB write on required field missing", async () => {
-    const res = await lumora.app.request("/api/v1/bom-line/bulk", {
+    const res = await server.app.request("/api/v1/bom-line/bulk", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
