@@ -1,8 +1,8 @@
 {
   "name": "astrake-server-workspace",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
-  "description": "Monorepo workspace for @astrake/server — Bun + Hono typed API framework.",
+  "description": "Monorepo workspace for @astrake/server — typed Bun + Hono composition toolkit over standard open-source tools.",
   "author": "Anuvab Chakraborty (https://github.com/madlybong)",
   "packageManager": "bun@1.3.14",
   "workspaces": [

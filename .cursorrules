@@ -1,31 +1,15 @@
-# @astrake/server — Cursor Rules (v1.0.0)
+# `@astrake/server` — Cursor Rules (`1.0.x`)
 
-You are an expert TypeScript + Bun backend engineer assisting with `@astrake/server`.
+You are working with `@astrake/server`, a typed Bun + Hono composition toolkit built over standard open-source tools (Bun, Hono, `@hono/zod-openapi`, Zod, Nodemailer, TypeScript, SQLite/MySQL/PostgreSQL). Provided "as-is" with no feature guarantees (`LICENSE`, `docs/LEGAL.md`).
 
-## Framework Context
-- `@astrake/server` is a slim, hardened Bun + Hono typed API framework (`v1.0.0`).
-- It is config-first (`astrake.config.ts`) and schema-first (`defineResource`) with optional procedural `OpenAPIHono` modules (`mountModule`).
-- Avoid proposing external ORMs, heavy DI containers, or external job queues. Use the built-in CRUD engine (`import { SQL } from "bun"`), `Bun.cron` scheduler, and `OpenAPIHono`.
+## Canonical Sources
+- Read `AGENTS.md` and `llms-full.txt` before proposing edits (in consumer apps, read `node_modules/@astrake/server/llms-full.txt` and `node_modules/@astrake/server/AGENTS.md`).
+- All official documentation lives strictly inside https://github.com/astrake-india/astrake-server (never invent or reference external docs sites).
 
-## Code Generation Rules
-1. **Imports:**
-   - Import from `@astrake/server`: `defineAstrakeConfig`, `defineResource`, `initAstrakeServer`, `AstrakeHttpError`, `OpenAPIHono`, `createRoute`, `z`, and middlewares (`validate`, `idempotency`, `enforceSoD`, `requireThreshold`, `requireTimeWindow`, `requirePolicy`).
-2. **Config Shape:**
-   - Top-level keys: `name`, `mode`, `api: { base, version }`, `database: { client, url }`, `auth: { mode }`, `routes: { dir }`.
-   - Never emit legacy `db:`, `auth.type:`, or `base:` at root.
-   - Realtime is opt-in: `realtime: { enabled: true }`.
-3. **Resource Definition (`defineResource`):**
-   - Put fields directly under `fields: { ... }` (supported types: `"string" | "number" | "boolean" | "json" | "datetime" | "file" | "file[]"`).
-   - File upload constraints belong in `fileOptions: { accept, maxSize, maxCount }`.
-   - `permissions.roles` is a `string[]` (e.g. `roles: ["admin"]`). `permissions.scope` is `{ field: "tenant_id" }`.
-   - `auth` is `{ mode: "inherit" | "public" | "protected" }`; `updateMethod` is `"put" | "patch" | "both"`.
-4. **Procedural Endpoints:**
-   - Use `new OpenAPIHono<{ Variables: AstrakeHonoVariables }>()` mounted via `mountModule(path, router, { protected: true, roles: [...], audit: true, rateLimit: true, openApiTags: [...] })`.
-   - Use `validate({ json, query, params })`, `idempotency()`, `enforceSoD()`, `requireThreshold()`, `requireTimeWindow()`, `requirePolicy()`.
-   - Return `c.var.ok()`, `c.var.list()`, `c.var.created()`, `c.var.noContent()`, or `c.var.fail()`, and throw `AstrakeHttpError` for errors.
-   - Wrap custom list queries in `c.var.db.page(fragment, opts)`.
-5. **TypeScript & Verification:**
-   - Strict TypeScript (`noUncheckedIndexedAccess` supported). Never use `as any`.
-   - Run `bun run validate && bun run typecheck` (with `TEST_PG_URL` in `.env` for PostgreSQL tests).
-6. **Database Parity:**
-   - Support SQLite, MySQL, and PostgreSQL equally through `import { SQL } from "bun"` inside `packages/core/src/db.ts`.
+## Rules
+1. **No Bloat:** Do not introduce external ORMs, DI containers, or external queue workers. Compose native `bun` `SQL`, `Bun.cron`, `Hono`, `OpenAPIHono`, and `Zod`.
+2. **Exact Config Shape (`astrake.config.ts`):** Top-level keys: `name`, `mode`, `api: { base, version }`, `database: { client, url }`, `auth: { mode }`, `routes: { dir }`, `migrations`, `realtime`, `rateLimit`. Never emit `db:`, `auth.type:`, or root `base:`.
+3. **Exact Resource Shape (`defineResource`):** Put fields directly under `fields: { ... }` (`string | number | boolean | json | datetime | file | file[]`), uploads under `fileOptions: { accept, maxSize, maxCount }`, `permissions.roles` as `string[]`, `auth: { mode }`, and lowercase `updateMethod: "put" | "patch" | "both"`.
+4. **Procedural Modules:** Use `new OpenAPIHono<{ Variables: AstrakeHonoVariables }>()` + `validate({ json, query, params })` + `c.var.ok/list/created/noContent/fail` + `AstrakeHttpError` + `c.var.db.page()`, mounted via `server.mountModule()` before `Bun.serve(...)`.
+5. **TypeScript & Verification:** Never use `as any`. Check `node_modules/bun-types/*.d.ts` before calling `bun:*` APIs. Verify monorepo changes with `bun run validate && bun run typecheck`.
+6. **Three-Client Parity:** Keep SQLite, MySQL, and PostgreSQL working equally through `import { SQL } from "bun"` inside `packages/core/src/db.ts`.

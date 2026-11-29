@@ -171,24 +171,69 @@ console.log(\`@astrake/server listening on http://localhost:\${bunServer.port}\`
 -- );
 `
   );
-  const cursorRulesContent = answers.agentic
-    ? `# @astrake/server Agentic Recommended Structure (v1.0.0)
-1. Always ask the user if they want to follow the '@astrake/server Recommended Agentic Structure' before generating new domains.
-2. Strictly use \`src/resources/\` for declarative schemas (\`defineResource\`). Fields must be top-level under \`fields: { ... }\` (file fields use \`fileOptions\`, \`permissions.roles\` is \`string[]\`).
-3. Use \`src/routes/\` for imperative endpoints (\`OpenAPIHono\` or \`Hono\`) mounted via \`server.mountModule(prefix, router, { protected, roles, rateLimit, audit, openApiTags })\`.
-4. In procedural routes, use \`validate({ json })\`, \`idempotency()\`, governance middlewares (\`enforceSoD\`, \`requireThreshold\`, \`requireTimeWindow\`, \`requirePolicy\`), \`AstrakeHttpError\`, and response envelopes (\`c.var.ok\`, \`c.var.list\`, \`c.var.created\`, \`c.var.noContent\`, \`c.var.fail\`).
-5. Use \`src/services/\` for business logic and integrations.
-6. Place tests in the \`tests/\` directory and use \`bun test\`.
-7. Read \`node_modules/@astrake/server/llms-full.txt\` and \`node_modules/@astrake/server/AGENTS.md\` for complete v1.0.0 API signatures and migration rules.
-`
-    : `# @astrake/server Custom Structure (v1.0.0)
-1. Always ask the user if they want to follow the '@astrake/server Recommended Agentic Structure' before generating new domains. If they decline, adapt to their custom directory structure.
-2. The user has opted for a simpler structure. Place declarative resources in \`${answers.routesDir}/\`.
-3. Read \`node_modules/@astrake/server/llms-full.txt\` and \`node_modules/@astrake/server/AGENTS.md\` for complete v1.0.0 API signatures and migration rules.
+  const agentLayoutLine = answers.agentic
+    ? `- Declarative resources: \`${answers.routesDir}/\` (\`defineResource\`)
+- Procedural OpenAPIHono routes: \`src/routes/\` (mounted via \`server.mountModule()\`)
+- Domain services: \`src/services/\`
+- Tests: \`tests/\` (\`bun test\`)`
+    : `- Declarative resources: \`${answers.routesDir}/\` (\`defineResource\`)
+- Entry point: \`src/index.ts\` (\`initAstrakeServer\`, optional \`mountModule()\`)`;
+
+  const agentsMdContent = `# ${answers.projectName} — AI Agent Guide
+
+This application is built with \`@astrake/server\` (composing Bun, Hono, \`@hono/zod-openapi\`, Zod, and \`${answers.database}\`).
+
+## Canonical References (Read Before Coding)
+- Complete API contracts & signatures: \`node_modules/@astrake/server/llms-full.txt\`
+- Concise reference: \`node_modules/@astrake/server/llms.txt\`
+- Framework agent guide: \`node_modules/@astrake/server/AGENTS.md\`
+- Open-source credits & MIT disclaimer: \`node_modules/@astrake/server/CREDITS.md\`, \`node_modules/@astrake/server/LICENSE\`
+- Upstream repository (all official docs): https://github.com/astrake-india/astrake-server
+
+## Project Layout
+- Config: \`astrake.config.ts\` (database: \`${answers.database}\`, auth: \`${answers.auth}\`, api: \`${answers.base}/${answers.version}\`, realtime: \`${answers.realtime ? "enabled" : "disabled"}\`)
+- Migrations: \`migrations/\` (\`bunx astrake-server migrate [--status | --dry-run]\`, \`bunx astrake-server sfe-prep\`)
+${agentLayoutLine}
+
+## Strict Rules
+1. Top-level config uses \`name\`, \`mode\`, \`api\`, \`auth\`, \`database\`, \`routes\`, \`migrations\`. Never use legacy \`db:\`, \`auth.type:\`, or root \`base:\`.
+2. In \`defineResource()\`, put fields directly under \`fields: { ... }\`, upload constraints in \`fileOptions\`, \`permissions.roles\` as \`string[]\`, and lowercase \`updateMethod\`.
+3. For custom endpoints, use \`new OpenAPIHono<{ Variables: AstrakeHonoVariables }>()\`, \`validate()\`, \`c.var.ok/list/created/noContent/fail\`, \`AstrakeHttpError\`, \`c.var.db.page()\`, and \`server.mountModule()\` before \`Bun.serve(...)\`.
+4. Never use \`as any\`. Verify \`@astrake/server\` types in \`node_modules/@astrake/server/dist/src/types.d.ts\`.
+5. \`@astrake/server\` is provided "as is" with no guarantees — always verify auth, permissions, validation, and migrations with tests.
 `;
 
+  const cursorRulesContent = answers.agentic
+    ? `# ${answers.projectName} — @astrake/server Recommended Agentic Structure
+1. Read \`AGENTS.md\` and \`node_modules/@astrake/server/llms-full.txt\` before adding or changing code.
+2. Put declarative schemas (\`defineResource\`) in \`${answers.routesDir}/\` with flat \`fields: { ... }\`, \`fileOptions\`, and \`permissions.roles: string[]\`.
+3. Put procedural endpoints (\`OpenAPIHono<{ Variables: AstrakeHonoVariables }>\`) in \`src/routes/\`, validated with \`validate()\`, returning \`c.var.ok/list/created/noContent/fail\` and \`AstrakeHttpError\`, mounted via \`server.mountModule()\`.
+4. Put domain logic in \`src/services/\` and tests in \`tests/\` (\`bun test\`).
+5. Prefer built-in \`bun\` \`SQL\`, \`Bun.cron\`, Hono, and Zod primitives rather than external ORMs or queues.
+`
+    : `# ${answers.projectName} — @astrake/server Custom Structure
+1. Read \`AGENTS.md\` and \`node_modules/@astrake/server/llms-full.txt\` before adding or changing code.
+2. Place declarative \`defineResource()\` schemas in \`${answers.routesDir}/\` with flat \`fields: { ... }\`, \`fileOptions\`, and \`permissions.roles: string[]\`.
+3. Mount optional \`OpenAPIHono<{ Variables: AstrakeHonoVariables }>\` routers in \`src/index.ts\` via \`server.mountModule()\`.
+4. Prefer built-in \`bun\` \`SQL\`, \`Bun.cron\`, Hono, and Zod primitives rather than external ORMs or queues.
+`;
+
+  const llmsTxtContent = `# ${answers.projectName}
+
+> Built on \`@astrake/server\` (Bun + Hono + \`@hono/zod-openapi\` + Zod + \`${answers.database}\`). Provided "as is" with no guarantees.
+
+- **API Prefix:** \`${answers.base}/${answers.version}\`
+- **Database:** \`${answers.database}\` · **Auth:** \`${answers.auth}\` · **Realtime:** \`${answers.realtime ? "enabled" : "disabled"}\`
+- **Dev Command:** \`bun run dev:astrake\`
+- **Config:** \`astrake.config.ts\`
+- **Resources Dir:** \`${answers.routesDir}/\`
+- **AI Docs:** Read \`AGENTS.md\` and \`node_modules/@astrake/server/llms-full.txt\`
+- **Upstream Docs (GitHub only):** https://github.com/astrake-india/astrake-server
+`;
+
+  await writeFile(path.join(targetDir, "AGENTS.md"), agentsMdContent);
   await writeFile(path.join(targetDir, ".cursorrules"), cursorRulesContent);
-  await writeFile(path.join(targetDir, "llms.txt"), cursorRulesContent);
+  await writeFile(path.join(targetDir, "llms.txt"), llmsTxtContent);
 
   await writeFile(
     path.join(targetDir, "ASTRAKE_SETUP.md"),
@@ -202,6 +247,8 @@ console.log(\`@astrake/server listening on http://localhost:\${bunServer.port}\`
 ${answers.realtime
     ? `- Realtime endpoints:\n  - SSE: ${answers.base}/${answers.version}/company/events\n  - WebSocket: ${answers.base}/${answers.version}/company/ws`
     : `- Realtime endpoints: disabled (add \`realtime: { enabled: true }\` to config to enable)`}
+- AI coding context files: \`AGENTS.md\`, \`.cursorrules\`, \`llms.txt\` (plus full spec at \`node_modules/@astrake/server/llms-full.txt\`)
+- Documentation & attribution (GitHub only): https://github.com/astrake-india/astrake-server
 
 ## Migrations
 

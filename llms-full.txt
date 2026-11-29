@@ -1,66 +1,104 @@
-# @astrake/server — Complete Agentic Reference (`v1.0.0`)
+# `@astrake/server` — Complete Agentic Reference (`1.0.x`)
 
-> **100% Code-Verified Reference.** Every type, signature, route, header, SQL table, and runtime behavior in this document is verified directly against `packages/core/src/*` in `@astrake/server@1.0.0`.
+> **100% Source- & Compiler-Verified Reference.** Every type, signature, method, header, SQL table, and runtime behavior below is verified directly against `packages/core/src/*` and generated `.d.ts` declarations (`packages/core/dist/src/*.d.ts`).
+>
+> **Scope & No-Guarantee Notice:** All official documentation lives strictly inside the GitHub repository (no external website exists). `@astrake/server` is a composition toolkit over open-source tools (**Bun**, **Hono**, **`@hono/zod-openapi`**, **Zod**, **Nodemailer**, **TypeScript**, and **SQLite / PostgreSQL / MySQL**) and **strictly does not guarantee any feature, security property, uptime, or fitness for any purpose** (`MIT` "as is"; see `LICENSE`, `docs/LEGAL.md`, and `docs/CREDITS.md`).
 
 - **Package:** `@astrake/server`
 - **Repository:** https://github.com/astrake-india/astrake-server
 - **npm:** https://www.npmjs.com/package/@astrake/server
-- **Documentation:** https://astrake.com/developers/astrake-server/
-- **Runtime:** Bun `1.3.14+`, Hono `^4.9.7`, `@hono/zod-openapi` `^1.6.3`, Zod `^4.6.7`, Nodemailer `^10.0.9`, TypeScript `^5.9.3`
+- **Credits & Upstream Projects:** [`docs/CREDITS.md`](./docs/CREDITS.md) (`CREDITS.md` in the npm package tarball)
+- **Toolchain Baseline:** Bun `1.3.14+`, Hono `^4.9.7`, `@hono/zod-openapi` `^1.6.3`, Zod `^4.6.7`, Nodemailer `^10.0.9`, TypeScript `^5.9.3`
 
 ---
 
-## 1. CLI & Public Exports
+## 1. CLI Commands & Complete Public Export Map
 
-### CLI Commands (`astrake-server`)
-Binary `astrake-server` maps to `dist/bin/init.js` (`packages/core/bin/init.ts`). Run from the directory containing `astrake.config.ts`:
-- `bunx @astrake/server init` (or `astrake-server init`): Interactive wizard scaffolding `package.json`, `astrake.config.ts`, `src/index.ts`, resource file, `migrations/`, `.cursorrules`, `llms.txt`, and `ASTRAKE_SETUP.md` (supports SQLite, MySQL, PostgreSQL).
-- `bunx astrake-server migrate`: Apply all pending `*.sql` migrations.
-- `bunx astrake-server migrate --status`: Print applied and pending migrations (exits with code `1` if pending migrations exist).
-- `bunx astrake-server migrate --dry-run`: Print pending migration SQL without executing.
-- `bunx astrake-server sfe-prep`: Bundle `*.sql` files into `migrations/_migrations_embedded.ts` (`export const embeddedFiles`) for Single File Executable builds.
+### CLI Binary (`astrake-server` → `dist/bin/init.js`)
+All non-`init` commands read `astrake.config.ts` from `process.cwd()`.
 
-### Public Export Map (`packages/core/src/index.ts`)
-
-| Category | Exports |
+| Command | Behavior |
 |---|---|
-| **Config & Resources** | `defineAstrakeConfig`, `loadAstrakeConfig`, `resolveAstrakeConfig`, `validateAuth`, `defineResource`, `normalizeResourcePath` |
-| **Runtime & Audit** | `initAstrakeServer`, `logAudit`, `createModuleContext`, `AstrakeHttpError`, `AstrakeDuplicateError`, `AstrakeEventEmitter`, `AstrakeLogger` |
-| **Database & Backup** | `AstrakeDatabase`, `canonicalJson`, `type MigrationRecord`, `AstrakeMigrationEngine`, `backupSqliteDatabase`, `restoreSqliteBackup` |
-| **Auth & JWT** | `signAstrakeJwt`, `rotateAstrakeTokens`, `verifyJwtToken`, `verifyAstrakeJwt`, `resolveAuthFromContext` |
-| **Governance, Validation & Rate Limit** | `requireAuth`, `requireRole`, `getPrincipal`, `requirePolicy`, `enforceSoD`, `requireThreshold`, `requireTimeWindow`, `idempotency`, `MemoryIdempotencyStore`, `validate`, `rateLimit`, `MemoryRateLimitStore`, `DatabaseRateLimitStore` |
-| **OpenAPI & Zod** | `OpenAPIHono`, `createRoute`, `z` (re-exported from `@hono/zod-openapi`) |
-| **Services & Utilities** | `createAIService`, `createEmailService`, `createQueryExecutor`, `startScheduler`, `AstrakeRealtimeHub`, `exportToCsv`, `getCsvFilename`, `hasFileFields`, `handleFileUpload`, `serveUploadedFile`, `parsePagination`, `paginated`, `detectExistingBunApp`, `runInitWizard`, `scaffoldAstrakeProject` |
-| **Core Types** | `AstrakeConfig`, `AstrakeServerConfig`, `ResolvedAstrakeConfig`, `AstrakeAuthConfig`, `AstrakeDatabaseConfig`, `AstrakeScheduledTask`, `AstrakeMigrationsConfig`, `AstrakeAIConfig`, `AstrakeEmailConfig`, `AstrakeInstance`, `AstrakeHonoVariables`, `AstrakeModuleContext`, `AstrakePrincipal`, `AstrakeEnvelope`, `ResourceSchema`, `DefineResourceResult`, `AuditLogOpts`, `AuditLogRecord`, `AuditChainVerifyResult` |
+| `bunx @astrake/server init` (or `astrake-server init`) | Interactive scaffolding wizard generating `package.json`, `astrake.config.ts`, `src/index.ts`, resource file (`company.ts`), `migrations/YYYYMMDD_001_initial_schema.sql`, `AGENTS.md`, `.cursorrules`, `llms.txt`, and `ASTRAKE_SETUP.md`. Supports `sqlite`, `mysql`, and `postgresql`. |
+| `bunx astrake-server migrate` | Applies all pending `*.sql` migrations sequentially and exits cleanly. |
+| `bunx astrake-server migrate --status` | Prints applied and pending migrations; exits with code `1` if pending migrations remain. |
+| `bunx astrake-server migrate --dry-run` | Prints pending migration SQL without executing. |
+| `bunx astrake-server sfe-prep` | Reads `*.sql` in `config.migrations.dir` and writes `migrations/_migrations_embedded.ts` (`export const embeddedFiles: Record<string, string>`). |
+
+### Complete Public Export Index (`packages/core/src/index.ts`)
+
+| Module | Exported Symbols |
+|---|---|
+| **Config (`config.ts`)** | `defineAstrakeConfig`, `loadAstrakeConfig`, `resolveAstrakeConfig`, `validateAuth` |
+| **Resource (`resource.ts`)** | `defineResource`, `normalizeResourcePath` |
+| **Runtime (`runtime.ts`)** | `initAstrakeServer`, `logAudit`, `createModuleContext` |
+| **Database (`db.ts`)** | `AstrakeDatabase`, `canonicalJson`, `type MigrationRecord`, `AstrakeDuplicateError` (via `types.ts`) |
+| **Auth (`auth.ts`)** | `signAstrakeJwt`, `rotateAstrakeTokens`, `verifyJwtToken`, `verifyAstrakeJwt`, `resolveAuthFromContext`, `SignJwtOptions`, `RotateTokensOptions` |
+| **Middleware (`middleware.ts`)** | `requireAuth`, `requireRole`, `getPrincipal`, `requirePolicy`, `enforceSoD`, `requireThreshold`, `requireTimeWindow`, `idempotency`, `MemoryIdempotencyStore`, `validate`, `PolicyDecision`, `ThresholdTier`, `TimeWindowDecision`, `IdempotencyRecord`, `IdempotencyStore`, `IdempotencyOptions` |
+| **Rate Limit (`rate-limit.ts`)** | `rateLimit`, `MemoryRateLimitStore`, `DatabaseRateLimitStore`, `RateLimitStore`, `RateLimitOptions` |
+| **Realtime (`realtime.ts`)** | `AstrakeRealtimeHub`, `RealtimeHubOptions` |
+| **Migrations (`migrations.ts`)** | `AstrakeMigrationEngine`, `MigrationStatus`, `MigrationApplyResult` |
+| **SQLite Backup (`sqlite-backup.ts`)** | `backupSqliteDatabase`, `restoreSqliteBackup`, `SqliteBackupOptions` |
+| **Query (`query.ts`)** | `createQueryExecutor`, `FilterClause`, `SortClause`, `QueryDescriptor`, `QueryResult`, `QueryExecutor` |
+| **Scheduler (`scheduler.ts`)** | `startScheduler`, `SchedulerHandle` |
+| **AI (`ai.ts`)** | `createAIService`, `AIProvider`, `AIStaticConfig`, `AIDbConfig`, `AstrakeAIConfig`, `AstrakeAIChatMessage`, `AIUsageRecord`, `AIUsageSummary`, `AstrakeAIService` |
+| **Email (`email.ts`)** | `createEmailService`, `SmtpStaticConfig`, `SmtpDbConfig`, `AstrakeEmailConfig`, `SendMailOptions`, `AstrakeEmailService` |
+| **Upload & Export (`upload.ts`, `export.ts`)** | `hasFileFields`, `handleFileUpload`, `serveUploadedFile`, `exportToCsv`, `getCsvFilename` |
+| **Core Utils & Events** | `AstrakeEventEmitter`, `AstrakeHttpError`, `AstrakeLogger`, `AstrakeLogLevel`, `parsePagination`, `paginated`, `PaginationOptions`, `PaginatedList` |
+| **Scaffolding (`init-wizard.ts`)** | `detectExistingBunApp`, `runInitWizard`, `scaffoldAstrakeProject`, `InitAnswers` |
+| **OpenAPI & Zod (`@hono/zod-openapi`)** | `OpenAPIHono`, `createRoute`, `z` |
+| **Types (`types.ts`)** | `AstrakeMode`, `FilterOperator`, `FieldType`, `FileFieldOptions`, `ResourceField`, `ComputedFieldContext`, `ComputedFieldDef`, `ComputedFields`, `ResourceRelation`, `BulkResult`, `ResourceExportCsvOptions`, `ResourceExportConfig`, `ResourceQueryOptions`, `ResourceAuth`, `ResourceHookContext`, `ResourceHooks`, `ResourceMethod`, `ResourceScope`, `ResourcePermissions`, `AuditLogRecord`, `AuditChainVerifyResult`, `AstrakeSqlTransaction`, `ResourceMeta`, `ResourceFields`, `ResourceSchema`, `DefineResourceResult`, `JwtClaimMapping`, `AstrakeAuthConfig`, `SqlitePragmasConfig`, `AstrakeDatabaseConfig`, `SchedulerContext`, `AstrakeScheduledTask`, `AstrakeMigrationsConfig`, `AstrakeConfig`, `AstrakeServerConfig`, `ResolvedAstrakeConfig`, `AstrakeAuthResult`, `RequestAudit`, `ResourceEventPayload`, `TransactionEventPayload`, `AstrakeEventMap`, `OpenApiDocument`, `SseAuthOptions`, `AstrakeRealtime`, `MountModuleRouteOpenApi`, `MountModuleOptions`, `AstrakeInstance`, `AuditLogOpts`, `AstrakeModuleContext`, `AstrakePrincipal`, `AstrakeEnvelope`, `AstrakeHonoVariables`, `TypedEventEmitter` |
 
 ---
 
-## 2. Configuration Contracts (`packages/core/src/types.ts`, `ai.ts`, `email.ts`)
+## 2. Configuration Contracts (`types.ts`, `config.ts`, `ai.ts`, `email.ts`)
 
+### Config Functions
+```typescript
+function defineAstrakeConfig<TConfig extends AstrakeConfig>(config: TConfig): TConfig;
+function loadAstrakeConfig(configOrPath: AstrakeConfig | string, cwd?: string): Promise<ResolvedAstrakeConfig>;
+function resolveAstrakeConfig(config: AstrakeConfig, rootDir: string): ResolvedAstrakeConfig;
+function validateAuth(mode: AstrakeConfig["mode"], auth: AstrakeAuthConfig): void;
+```
+- `validateAuth("production", { mode: "disabled" })` throws an `Error` (calling `initAstrakeServer` with `mode: "production"` and `auth: { mode: "disabled" }` fails startup).
+- `loadAstrakeConfig(filePath)` dynamically imports `.default ?? .config` and resolves paths relative to `path.dirname(filePath)`.
+
+### Config Defaults Applied by `resolveAstrakeConfig()`
+- `server.port`: `3000`
+- `docs.enabled`: `mode !== "production"`
+- `docs.path`: `"/__astrake/docs"`
+- `docs.openApiPath`: `"/__astrake/openapi.json"`
+- `realtime.enabled`: `false` · `sseSuffix`: `"events"` · `websocketSuffix`: `"ws"` · `heartbeatIntervalMs`: `25_000` · `maxReplayBuffer`: `100`
+- `logging.level`: `"silent"` in `test`, `"minimal"` in `production`, `"verbose"` otherwise
+- `cors`: `{ origin: mode === "production" ? "" : "*", methods: ["GET","HEAD","PUT","PATCH","POST","DELETE"], headers: ["Content-Type","Authorization"], credentials: false }`
+- `database.autoBackup`: `true` in `production` on `sqlite`, `false` otherwise unless explicitly specified
+- `migrations.dir`: `path.resolve(rootDir, config.migrations?.dir ?? "migrations")`
+- `migrations.mode`: `"strict"` in `production`, `"off"` in `test`, `"auto"` in `development`
+- `migrations.blockDestructive`: `true` in `production`, `false` otherwise unless explicitly specified
+- `rateLimit`: `{ enabled: false, windowMs: 60_000, max: 100, store: "memory" }`
+- `multiTenancy`: if provided, defaults `enabled: true` and `tenantIdField: "tenant_id"`
+
+### Full `AstrakeConfig` & Sub-Config Types
 ```typescript
 import type { Context } from "hono";
+import type { SQL } from "bun";
 import type { AstrakeDatabase, AstrakeLogger } from "@astrake/server";
 
 export type AstrakeMode = "development" | "production" | "test";
 
 export interface SqlitePragmasConfig {
-  /** Default: "WAL" (or "MEMORY" for :memory: / mode=memory) */
-  journalMode?: "WAL" | "DELETE" | "TRUNCATE" | "PERSIST" | "MEMORY" | "OFF";
-  /** Default: 5000 */
-  busyTimeoutMs?: number;
-  /** Default: "NORMAL" */
-  synchronous?: "OFF" | "NORMAL" | "FULL" | "EXTRA";
-  /** Default: true */
-  foreignKeys?: boolean;
-  /** Default: -64000 */
-  cacheSizeKb?: number;
+  journalMode?: "WAL" | "DELETE" | "TRUNCATE" | "PERSIST" | "MEMORY" | "OFF"; // default: "WAL" (file DBs)
+  busyTimeoutMs?: number;  // default: 5000
+  synchronous?: "OFF" | "NORMAL" | "FULL" | "EXTRA"; // default: "NORMAL"
+  foreignKeys?: boolean;   // default: true
+  cacheSizeKb?: number;    // default: -64000
 }
 
 export type AstrakeDatabaseConfig =
   | {
       client: "sqlite";
-      url: string;
-      autoBackup?: boolean; // default: true in production, false otherwise
+      url: string; // e.g. ":memory:" or "sqlite://./astrake.db"
+      autoBackup?: boolean;
       maxRetainedBackups?: number;
       pragmas?: SqlitePragmasConfig;
       auditHashChain?: boolean;
@@ -92,7 +130,7 @@ export type AstrakeDatabaseConfig =
 
 export interface JwtClaimMapping {
   subject?: string;   // default: "sub"
-  roles?: string;     // default: "roles" (accepts string[] or single string)
+  roles?: string;     // default: "roles" (array or single string)
   tenantId?: string;  // default: "tenant_id"
   scopes?: string[];  // additional claim keys copied into AstrakeAuthResult.scope
 }
@@ -101,7 +139,7 @@ export type AstrakeAuthConfig = {
   protectedPaths?: string[];
   publicPaths?: string[];
 } & (
-  | { mode: "disabled" } // Throws in production; allowed only in development/test
+  | { mode: "disabled" }
   | { mode: "static"; token: string; header?: string }
   | {
       mode: "custom";
@@ -126,7 +164,7 @@ export type AstrakeAIConfig =
       source: "static";
       provider: "gemini" | "openai" | "anthropic" | "kilo" | "custom";
       apiKey: string;
-      baseUrl?: string;
+      baseUrl?: string; // required for "kilo" (defaults to https://api.kilo.codes) or "custom"
       model?: string;
       tokenTracking?: boolean;
       costPerInputToken?: number;
@@ -157,52 +195,53 @@ export type AstrakeEmailConfig =
       valueColumn: string;
     };
 
+export interface SchedulerContext {
+  database: AstrakeDatabase;
+  logger: AstrakeLogger;
+}
+
 export interface AstrakeScheduledTask {
   name: string;
-  cron: string; // 5-field cron expression for Bun.cron
+  cron: string;
   log?: boolean;
-  handler: (ctx: { database: AstrakeDatabase; logger: AstrakeLogger }) => Promise<void>;
-  onError?: (err: unknown, ctx: { database: AstrakeDatabase; logger: AstrakeLogger }) => Promise<void> | void;
+  handler: (ctx: SchedulerContext) => Promise<void>;
+  onError?: (err: unknown, ctx: SchedulerContext) => Promise<void> | void;
   retries?: number;    // default: 0
   retryDelay?: string; // e.g. "30s", "2m", "1h", "500ms"
   enabled?: boolean;   // default: true
 }
 
 export interface AstrakeMigrationsConfig {
-  dir?: string;                        // default: "migrations"
-  mode?: "auto" | "strict" | "off";    // default: dev="auto", prod="strict", test="off"
-  allowDowngrade?: boolean;            // default: false
-  blockDestructive?: boolean;          // default: true in production, false otherwise
+  dir?: string;
+  mode?: "auto" | "strict" | "off";
+  allowDowngrade?: boolean;
+  blockDestructive?: boolean;
   embeddedFiles?: Record<string, string>;
 }
 
 export interface AstrakeConfig {
   name: string;
   mode: AstrakeMode;
-  server?: { port?: number };          // default port: 3000
+  server?: { port?: number };
   api: { base: string; version: string };
   auth: AstrakeAuthConfig;
   database: AstrakeDatabaseConfig;
   routes?: { dir: string };
-  resources?: DefineResourceResult[];  // inline resources (alternative to routes.dir)
-  docs?: {
-    enabled?: boolean;                 // default: mode !== "production"
-    path?: string;                     // default: "/__astrake/docs"
-    openApiPath?: string;              // default: "/__astrake/openapi.json"
-  };
+  resources?: DefineResourceResult[];
+  docs?: { enabled?: boolean; path?: string; openApiPath?: string };
   realtime?: {
-    enabled?: boolean;                 // default: false
-    sseSuffix?: string;                // default: "events"
-    websocketSuffix?: string;          // default: "ws"
-    heartbeatIntervalMs?: number;      // default: 25000 (0 disables)
-    maxReplayBuffer?: number;          // default: 100
+    enabled?: boolean;
+    sseSuffix?: string;
+    websocketSuffix?: string;
+    heartbeatIntervalMs?: number;
+    maxReplayBuffer?: number;
   };
   admin?: { enabled?: boolean; path?: string };
   email?: AstrakeEmailConfig;
   ai?: AstrakeAIConfig;
-  logging?: { level?: "silent" | "minimal" | "verbose" }; // dev="verbose", prod="minimal", test="silent"
+  logging?: { level?: "silent" | "minimal" | "verbose" };
   cors?: {
-    origin?: string | string[];        // dev="*", prod=""
+    origin?: string | string[];
     methods?: string[];
     headers?: string[];
     credentials?: boolean;
@@ -212,38 +251,38 @@ export interface AstrakeConfig {
     maxAge?: number;
     passthrough?: boolean;
   };
-  multiTenancy?: {
-    enabled?: boolean;                 // default: false
-    tenantIdField?: string;            // default: "tenant_id"
-  };
-  upload?: {
-    dir: string;
-    serveAt?: string;                  // default: "/__astrake/uploads"
-  };
+  multiTenancy?: { enabled?: boolean; tenantIdField?: string };
+  upload?: { dir: string; serveAt?: string };
   schedule?: AstrakeScheduledTask[];
   migrations?: AstrakeMigrationsConfig;
   auditHashChain?: boolean;
   rateLimit?: {
-    enabled?: boolean;                 // default: false
-    windowMs?: number;                 // default: 60000
-    max?: number;                      // default: 100
-    store?: "memory" | "database";     // default: "memory"
+    enabled?: boolean;
+    windowMs?: number;
+    max?: number;
+    store?: "memory" | "database";
   };
 }
+
+export type AstrakeServerConfig = AstrakeConfig;
 ```
 
 ---
 
-## 3. Resource Definition Contract (`defineResource`)
+## 3. Resource Schema Contracts (`resource.ts`, `types.ts`)
 
 ```typescript
+function defineResource<TFields extends ResourceFields>(schema: ResourceSchema<TFields>): DefineResourceResult<TFields>;
+function normalizeResourcePath(resource: string): string;
+
 export type FieldType = "string" | "number" | "boolean" | "json" | "datetime" | "file" | "file[]";
 export type ResourceMethod = "GET_LIST" | "GET_ONE" | "POST" | "PUT" | "PATCH" | "DELETE";
+export type FilterOperator = "eq" | "neq" | "gt" | "gte" | "lt" | "lte" | "in" | "nin" | "like" | "ilike" | "isnull" | "notnull";
 
 export interface FileFieldOptions {
   accept?: string[];  // e.g. ["image/*", ".pdf", "application/pdf"]
-  maxSize?: string;   // e.g. "10MB" (supports B, KB, MB, GB)
-  maxCount?: number;  // max files for file[]
+  maxSize?: string;   // supports B, KB, MB, GB
+  maxCount?: number;
 }
 
 export interface ResourceField {
@@ -254,15 +293,15 @@ export interface ResourceField {
   sortable?: boolean;
   searchable?: boolean;
   default?: unknown;
-  hidden?: boolean;     // excluded from SQL SELECT & normalized responses
+  hidden?: boolean;     // excluded from SQL SELECT & responses
   readOnly?: boolean;   // skipped in POST/PUT/PATCH payload validation
   unique?: boolean;     // creates UNIQUE INDEX in ensureResource()
   indexed?: boolean;    // creates INDEX in ensureResource()
-  visibleTo?: string[]; // role-based response field redaction ("super-admin" bypasses)
+  visibleTo?: string[]; // role-based response & CSV export field redaction ("super-admin" bypasses)
   fileOptions?: FileFieldOptions;
 }
 
-export interface ResourceSchema<TFields extends Record<string, ResourceField> = Record<string, ResourceField>> {
+export interface ResourceSchema<TFields extends ResourceFields = ResourceFields> {
   resource: string;
   table?: string;
   fields: TFields;
@@ -283,96 +322,398 @@ export interface ResourceSchema<TFields extends Record<string, ResourceField> = 
     beforeDelete?(ctx: ResourceHookContext<TFields>): Promise<void> | void;
     afterDelete?(record: Record<string, unknown>): Promise<void> | void;
   };
-  meta?: {
-    title?: string;
-    description?: string;
-    group?: string;
-    admin?: { hidden?: boolean; icon?: string };
-  };
+  meta?: { title?: string; description?: string; group?: string; admin?: { hidden?: boolean; icon?: string } };
   permissions?: {
     roles?: string[]; // flat string[] ("super-admin" always passes)
     allow?: (auth: AstrakeAuthResult, method: ResourceMethod) => boolean | Promise<boolean>;
     allowRecord?: (auth: AstrakeAuthResult, record: Record<string, unknown>) => boolean | Promise<boolean>;
-    scope?: { field: string }; // enforced across GET list/detail, export, POST, /bulk, PUT/PATCH, DELETE
+    scope?: { field: string }; // enforced across list, get, export/csv, POST, /bulk, PUT, PATCH, DELETE, realtime
   };
   audit?: boolean | { hashChain?: boolean };
-  readOnly?: boolean;   // blocks POST, POST /bulk, PUT, PATCH, DELETE (405)
-  immutable?: boolean;  // blocks PUT, PATCH, DELETE, and bulk update/delete (405)
-  rateLimit?: {
-    max?: number;
-    windowMs?: number;
-    disabled?: boolean;
-  };
+  readOnly?: boolean;
+  immutable?: boolean;
+  rateLimit?: { max?: number; windowMs?: number; disabled?: boolean };
   computed?: Record<string, {
     type?: FieldType;
     description?: string;
-    resolve: (record: Record<string, unknown>, ctx: { auth?: AstrakeAuthResult; database: AstrakeDatabase }) => Promise<unknown> | unknown;
+    resolve: (record: Record<string, unknown>, ctx: ComputedFieldContext) => Promise<unknown> | unknown;
   }>;
-  relations?: Record<string, {
-    resource: string;
-    foreignKey: string;
-    type: "belongsTo" | "hasMany";
-    matchOn?: string; // default: "id"
-  }>;
-  bulk?: { transactional?: boolean }; // default: true
-  export?: {
-    csv?: boolean | { columns?: string[]; filename?: string; maxRows?: number };
-  };
-  updateMethod?: "put" | "patch" | "both"; // default: "both"
+  relations?: Record<string, { resource: string; foreignKey: string; type: "belongsTo" | "hasMany"; matchOn?: string }>;
+  bulk?: { transactional?: boolean };
+  export?: { csv?: boolean | { columns?: string[]; filename?: string; maxRows?: number } };
+  updateMethod?: "put" | "patch" | "both";
 }
 ```
 
 ---
 
-## 4. HTTP Endpoints, Query DSL & Events
+## 4. Runtime, `AstrakeInstance`, `mountModule`, Envelopes & Audit (`runtime.ts`, `errors.ts`)
 
-### System Routes
-| Method & Path | Behavior |
-|---|---|
-| `GET /health` and `GET /__astrake/health` | Executes `SELECT 1`; returns `200` (`status: "healthy"`) or `503` (`status: "degraded"`). |
-| `GET /__astrake/metrics` | Returns JSON telemetry or Prometheus text format (`astrake_requests_total`, `astrake_errors_total`, `astrake_request_duration_ms_sum`, `astrake_uptime_seconds`, `astrake_http_responses_total`) when `?format=prometheus` or `Accept: text/plain`. |
-| `GET /__astrake/openapi.json` | Serves merged OpenAPI 3.1.0 JSON when `docs.enabled === true`. |
-| `GET /__astrake/docs` | Serves HTML API docs viewer when `docs.enabled === true`. |
-| `GET {upload.serveAt ?? "/__astrake/uploads"}/:filename` | Serves uploaded files with `Content-Security-Policy: sandbox; default-src 'none'`, `X-Content-Type-Options: nosniff`, and `Content-Disposition: attachment`. |
+```typescript
+function initAstrakeServer(configOrPath: AstrakeConfig | string): Promise<AstrakeInstance>;
+function createModuleContext(instance: AstrakeInstance): AstrakeModuleContext;
+function logAudit(db: AstrakeDatabase, opts: AuditLogOpts, options?: { strict?: boolean; hashChain?: boolean }): Promise<void> | void;
 
-### Generated Resource Routes (`prefix = /{api.base}/{api.version}/{resource}`)
-- `GET {prefix}`: Paginated list (`?page=&pageSize=&limit=&sort=&search=&cursor=&include=&since=`).
-- `POST {prefix}`: Create record (`application/json` or `multipart/form-data`). Enforces `permissions.scope`.
-- `POST {prefix}/bulk`: Bulk `{ operation: "create" | "update" | "delete", records: [...] }`. Enforces `readOnly`, `immutable`, method permissions (`POST`/`PUT`/`DELETE`), `scope`, `allowRecord`, `writeAudit`, and emits `resource:{name}:after*` events.
-- `GET {prefix}/export/csv`: Mounted when `export.csv` is enabled; enforces `scope` and `visibleTo` role redaction.
-- `GET {prefix}/:id`: Fetch single record (`?include=`), enforcing `scope` and `allowRecord`.
-- `PUT {prefix}/:id` / `PATCH {prefix}/:id`: Enforces `scope`, `allowRecord`, and `404` check before `beforeUpdate`.
-- `DELETE {prefix}/:id`: Enforces `scope`, `allowRecord`, and `beforeDelete`.
-- `GET {prefix}/{sseSuffix}` & `GET {prefix}/{websocketSuffix}`: Opt-in (`realtime.enabled: true`); enforces full `authorize()` (including `static`, `custom`, `jwt` + `afterVerify`) and `checkPermission(resource, "GET_LIST", auth)`.
+class AstrakeHttpError extends Error {
+  status: number;
+  code: string;
+  details?: unknown;
+  constructor(status: number, code: string, message: string, details?: unknown);
+}
+```
 
-### Query Filtering, Internal Tables & Events
-- Meta fields always filterable/sortable: `id`, `created_at` (`createdAt`), `updated_at` (`updatedAt`).
-- Delta sync: `?since=<ISO>` adds `updated_at > since`.
-- Filter operators (`field__op=value`): `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `in`, `nin`, `like`, `ilike`, `isnull`, `notnull`.
-- Internal DB tables: `_migrations`, `_audit_logs`, `_idempotency_keys`, `_ai_usage_log`, `_astrake_cron_log`, `_astrake_rate_limits`.
-- Event bus keys (`AstrakeEventMap`): `"lifecycle:init"`, `"lifecycle:ready"`, `"lifecycle:close"`, `"db:transaction:before"`, `"db:transaction:after"`, `"db:transaction:rollback"`, `"resource:create:before"`, `"resource:create:after"`, `"resource:update:before"`, `"resource:update:after"`, `"resource:delete:before"`, `"resource:delete:after"`, `"realtime:message"`, `` `resource:${name}:afterCreate` ``, `` `resource:${name}:afterUpdate` ``, `` `resource:${name}:afterDelete` ``.
+### `AstrakeInstance` & `MountModuleOptions`
+- `app`: `Hono<any>`
+- `fetch(request, server?)`: passes `{ server }` to Hono for WebSocket upgrades via `Bun.serve({ fetch: server.fetch, websocket: server.websocket })`
+- `websocket`: `BunWebSocketHandler<any>`
+- `config`: `ResolvedAstrakeConfig`
+- `events`: `TypedEventEmitter<AstrakeEventMap>`
+- `realtime`: `AstrakeRealtime`
+- `docs`: `{ openapi: OpenApiDocument; path: string; openApiPath: string }`
+- `email?`: `AstrakeEmailService`, `ai?`: `AstrakeAIService`
+- `database`: `AstrakeDatabase`, `scheduler?`: `{ stop(): Promise<void> | void }`, `query`: `QueryExecutor`
+- `resources`: `DefineResourceResult[]`, `readonly apiPrefix`: `string`
+- `mountModule(path: string, router: Hono<any>, options?: MountModuleOptions): this`
+  - `options.protected?: boolean`
+  - `options.roles?: string[]`
+  - `options.rateLimit?: boolean | { disabled?: boolean; max?: number; windowMs?: number }`
+  - `options.audit?: boolean | { hashChain?: boolean }`
+  - `options.openApiTags?: string[]`
+  - `options.openApi?: { paths?: Record<string, Record<string, unknown>>; tags?: Array<{ name: string; description?: string }> }`
+  - Call `mountModule()` during startup before dispatching requests so OpenAPI specs (`OpenAPIHono` or `router.routes`) merge into `/__astrake/openapi.json`.
+- `onShutdown(callback: () => Promise<void> | void): void`
+- `stop()` / `shutdown()` / `close()`: runs shutdown hooks, stops scheduler & drains active tasks, closes realtime hub, closes database (checkpointing SQLite WAL).
+
+### `AstrakeHonoVariables` (`c.var.*`) & Exact JSON Envelopes
+Every request sets `X-Request-Id`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`:
+- `c.var.user`: `AstrakePrincipal` (`{ id, subject, roles, tenantId?, scopes?, claims? }`)
+- `c.var.userRole`: `string`
+- `c.var.requestId`: `string`
+- `c.var.db`: `AstrakeDatabase` (tenant-scoped when `tenantId` is present)
+- `c.var.logAudit(opts, options?)`
+- `c.var.valid`: `{ json?: Record<string, unknown>; query?: Record<string, string>; params?: Record<string, string> }` (populated by `validate()`)
+- `c.var.ok(data, meta?)` → status `200`, `{ ok: true, data, meta?, requestId }`
+- `c.var.list(rows, meta)` → status `200`, `{ ok: true, data: rows, meta, requestId }`
+- `c.var.created(data)` → status `201`, `{ ok: true, data, requestId }`
+- `c.var.noContent()` → status `204`, empty body
+- `c.var.fail(code, message, status, details?)` → `{ ok: false, error: { code, message, details }, requestId }`
+- Unhandled `AstrakeHttpError` throws return `{ ok: false, error: { code, message, details }, requestId }`; unexpected errors return `500` `{ ok: false, error: { code: "INTERNAL_SERVER_ERROR", message, details }, requestId }` (message & stack redacted when `mode === "production"`).
 
 ---
 
-## 5. Runtime, Governance, Idempotency & Procedural Helpers
+## 5. Unified Database API (`db.ts`, `AstrakeDatabase`)
 
-- **`AstrakeInstance`:** `app`, `fetch`, `websocket`, `config`, `events`, `realtime`, `docs`, `email?`, `ai?`, `database`, `scheduler?`, `query`, `resources`, `apiPrefix`, `mountModule(path, router, options?)`, `onShutdown(cb)`, `shutdown()`, `stop()`, `close()`.
-- **`AstrakeHonoVariables` (`c.var.*`):** `user` (`AstrakePrincipal`), `userRole`, `requestId`, `db` (tenant-scoped when `tenantId` is present), `logAudit`, `ok(data, meta?)`, `list(rows, meta)`, `created(data)`, `noContent()`, `fail(code, message, status, details?)`, `valid`.
-- **Middlewares:** `requireAuth()`, `requireRole(...roles)`, `getPrincipal(c)`, `requirePolicy(pred)`, `enforceSoD(resolveInitiator)`, `requireThreshold({ getValue, tiers })`, `requireTimeWindow(checkWindow)`, `idempotency({ header?, ttlMs?, store?, methods?, required? })`, `validate({ json?, query?, params? })`, `rateLimit({ limit, windowMs, keyFn?, store? })`.
-- **Auth Helpers:** `signAstrakeJwt()`, `rotateAstrakeTokens()`, `verifyJwtToken()`, `verifyAstrakeJwt()`, `resolveAuthFromContext()`.
-- **DB Helpers:** `database.page(fragment, { page, pageSize, sort?, sortAllowList? })`, `database.verifyAuditChain(tenantId?)`, `canonicalJson(value)`.
+Built over `import { SQL } from "bun"` supporting `client: "sqlite" | "mysql" | "postgresql"`.
+
+```typescript
+export interface MigrationRecord {
+  id: number;
+  name: string;
+  checksum: string;
+  applied_at: string;
+}
+
+export function canonicalJson(value: unknown): string;
+export class AstrakeDuplicateError extends Error {}
+
+export class AstrakeDatabase {
+  readonly config: AstrakeDatabaseConfig;
+  readonly multiTenancy?: { enabled: boolean; tenantIdField: string };
+  readonly sql: SQL;
+  tenantId?: string;
+
+  connect(): Promise<void>;
+  close(): Promise<void>;
+  scoped(tenantId: string): AstrakeDatabase;
+  get tsql(): (strings: TemplateStringsArray, ...values: any[]) => SQL.Query<any>;
+
+  page<T extends Record<string, unknown>>(
+    fragment: any,
+    opts: { page: number; pageSize: number; sort?: string; sortAllowList?: string[] }
+  ): Promise<{ total: number; page: number; pageSize: number; totalPages: number; hasNextPage: boolean; data: T[] }>;
+
+  ensureResource(resource: DefineResourceResult): Promise<void>;
+  list(resource: DefineResourceResult, options: {
+    filters: URLSearchParams;
+    search?: string;
+    sort?: string;
+    cursor?: string;
+    page: number;
+    pageSize: number;
+    scope?: { field: string; value: unknown };
+  }): Promise<{ items: Record<string, unknown>[]; total: number; page: number; pageSize: number; nextCursor?: string }>;
+  get(resource: DefineResourceResult, id: string): Promise<Record<string, unknown> | null>;
+  create(resource: DefineResourceResult, input: Record<string, unknown>, _audit?: RequestAudit): Promise<Record<string, unknown>>;
+  update(resource: DefineResourceResult, id: string, input: Record<string, unknown>, _audit?: RequestAudit): Promise<Record<string, unknown> | null>;
+  delete(resource: DefineResourceResult, id: string, _audit?: RequestAudit): Promise<Record<string, unknown> | null>;
+
+  getByField(resource: DefineResourceResult, field: string, value: unknown): Promise<Record<string, unknown> | null>;
+  listByField(resource: DefineResourceResult, field: string, value: unknown, limit?: number): Promise<Record<string, unknown>[]>;
+  getByIds(resource: DefineResourceResult, ids: string[]): Promise<Map<string, Record<string, unknown>>>;
+  listByIds(resource: DefineResourceResult, field: string, values: unknown[]): Promise<Record<string, unknown>[]>;
+
+  createBulk(resource: DefineResourceResult, inputs: Record<string, unknown>[], _audit?: RequestAudit): Promise<BulkResult[]>;
+  updateBulk(resource: DefineResourceResult, inputs: Record<string, unknown>[], _audit?: RequestAudit): Promise<BulkResult[]>;
+  deleteBulk(resource: DefineResourceResult, ids: string[], _audit?: RequestAudit): Promise<BulkResult[]>;
+
+  ensureAuditTable(): Promise<void>;
+  ensureCronLogTable(): Promise<void>;
+  writeCronLog(name: string, durationMs: number, error?: string): Promise<void>;
+  writeAuditLog(entry: Omit<AuditLogRecord, "id">, options?: { hashChain?: boolean }): Promise<void>;
+  verifyAuditChain(tenantId?: string): Promise<AuditChainVerifyResult>;
+
+  ensureMigrationsTable(): Promise<void>;
+  getAppliedMigrations(): Promise<MigrationRecord[]>;
+  recordMigration(name: string, checksum: string): Promise<void>;
+}
+```
+- `database.tsql` enforces `tenantId` safety checks and returns `sql` tagged-template helper for parameterized queries.
+- PostgreSQL `config.database.schema` sets `search_path`; SQLite file connections apply `WAL`, `busy_timeout = 5000`, `synchronous = NORMAL`, `foreign_keys = ON`, `cache_size = -64000` (unless overridden in `pragmas`).
 
 ---
 
-## 6. `@astrake/lumora-server@0.9.x` → `@astrake/server@1.0.0` Migration Guide
+## 6. Auth & JWT Helpers (`auth.ts`)
 
-1. **Dependencies:** Replace `@astrake/lumora-server` with `@astrake/server@^1.0.0`.
-2. **CLI & Config File:** Rename `lumora.config.ts` → `astrake.config.ts` (and `LUMORA_*` env vars → `ASTRAKE_*`). Use `bunx astrake-server` instead of `lumora`.
-3. **Symbol Renames:** Rename `initLumora` → `initAstrakeServer`, `defineLumoraConfig` → `defineAstrakeConfig`, `loadLumoraConfig` → `loadAstrakeConfig`, `resolveLumoraConfig` → `resolveAstrakeConfig`, `LumoraDatabase` → `AstrakeDatabase`, `LumoraHttpError` → `AstrakeHttpError`, `LumoraDuplicateError` → `AstrakeDuplicateError`, `signLumoraJwt` → `signAstrakeJwt`, `rotateLumoraTokens` → `rotateAstrakeTokens`, `verifyLumoraJwt` → `verifyAstrakeJwt`, `PostgresRateLimitStore` → `DatabaseRateLimitStore`, and all `Lumora*` types → `Astrake*`.
-4. **Hono Context Helpers:** Replace `c.var.lumoraJson(data)` / `c.var.lumoraError(msg)` with `c.var.ok(data)` / `c.var.fail(code, msg, status)`.
-5. **System Routes & Metrics:** Update clients/monitors from `/__lumora/*` → `/__astrake/*` and Prometheus `lumora_*` → `astrake_*`.
-6. **Internal DB Tables (existing databases):**
-   ```sql
-   ALTER TABLE lumora_cron_log RENAME TO _astrake_cron_log;
-   ALTER TABLE lumora_rate_limits RENAME TO _astrake_rate_limits;
-   ```
+```typescript
+export interface SignJwtOptions {
+  expiresInSeconds?: number;
+  issuer?: string;
+  audience?: string;
+}
+
+export interface RotateTokensOptions {
+  secret: string;
+  refreshSecret?: string;
+  accessExpiresInSeconds?: number;
+  refreshExpiresInSeconds?: number;
+  issuer?: string;
+  audience?: string;
+  clockSkewSeconds?: number;
+}
+
+function signAstrakeJwt(payload: Record<string, unknown>, secret: string, options?: SignJwtOptions): Promise<string>;
+function rotateAstrakeTokens(refreshToken: string, options: RotateTokensOptions): Promise<{
+  accessToken: string;
+  refreshToken: string;
+  claims: Record<string, unknown>;
+}>;
+function verifyJwtToken(token: string, secret: string, optionsOrSkew?: number | {
+  clockSkewSeconds?: number;
+  issuer?: string;
+  audience?: string;
+}): Promise<Record<string, unknown>>;
+function verifyAstrakeJwt(token: string, secret: string, clockSkewSeconds?: number): Promise<{ claims: Record<string, unknown> } | null>;
+function resolveAuthFromContext(c: Context, auth: AstrakeAuthConfig, tokenOverride?: string): Promise<AstrakeAuthResult | undefined>;
+```
+- Uses Web Crypto HMAC-SHA256 (`HS256`) and constant-time comparisons for JWT signatures and static tokens.
+- `resolveAuthFromContext` enforces `exp` presence/expiration on JWT verification.
+
+---
+
+## 7. Governance, Validation, Idempotency & Rate Limiting (`middleware.ts`, `rate-limit.ts`)
+
+```typescript
+function requireAuth(): (c: Context, next: Next) => Promise<any>;
+function requireRole(...roles: string[]): (c: Context, next: Next) => Promise<any>;
+function getPrincipal(c: Context): AstrakePrincipal;
+
+export type PolicyDecision = boolean | { allowed: boolean; reason?: string; code?: string };
+function requirePolicy(
+  predicate: (principal: AstrakePrincipal, c: Context) => PolicyDecision | Promise<PolicyDecision>,
+  defaultMessage?: string
+): MiddlewareHandler;
+
+function enforceSoD(
+  resolveInitiatorSubject: (c: Context) => string | null | undefined | Promise<string | null | undefined>,
+  message?: string
+): MiddlewareHandler; // returns 403 SOD_VIOLATION if actor === initiator
+
+export interface ThresholdTier { maxAmount: number; roles: string[] }
+function requireThreshold(options: {
+  getValue: (c: Context) => number | Promise<number>;
+  tiers: ThresholdTier[];
+  message?: string;
+}): MiddlewareHandler; // returns 403 THRESHOLD_EXCEEDED
+
+export type TimeWindowDecision = boolean | { open: boolean; reason?: string };
+function requireTimeWindow(
+  checkWindow: (c: Context) => TimeWindowDecision | Promise<TimeWindowDecision>,
+  defaultMessage?: string
+): MiddlewareHandler; // returns 403 TIME_WINDOW_CLOSED
+
+function idempotency(options?: {
+  header?: string;   // default: "Idempotency-Key" (fallback: "X-Idempotency-Key")
+  ttlMs?: number;    // default: 86_400_000 (24h)
+  store?: "memory" | "database" | IdempotencyStore;
+  methods?: string[]; // default: ["POST", "PUT", "PATCH", "DELETE"]
+  required?: boolean;
+}): MiddlewareHandler;
+class MemoryIdempotencyStore implements IdempotencyStore { ... }
+
+function validate(schema: { json?: any; query?: any; params?: any }): (c: Context, next: Next) => Promise<any>;
+```
+- `idempotency()` caches `2xx` JSON responses (`X-Idempotency-Replayed: true`), hashes `METHOD:PATH:BODY` with SHA-256, and returns `409 IDEMPOTENCY_CONFLICT` if the same key is reused with a different body.
+- `validate()` supports Zod schemas (both Zod v4 `.issues` and `.errors`) and stores parsed values on `c.var.valid`.
+
+### Rate Limiting (`rate-limit.ts`)
+```typescript
+interface RateLimitStore {
+  increment(key: string, windowMs: number): Promise<{ count: number; resetAt: number }>;
+}
+class MemoryRateLimitStore implements RateLimitStore {}
+class DatabaseRateLimitStore implements RateLimitStore {
+  constructor(sql: SQL, opts?: { client?: "sqlite" | "mysql" | "postgresql"; schema?: string } | string);
+}
+function rateLimit(opts: {
+  limit: number;
+  windowMs: number;
+  keyFn?: (c: Context) => string;
+  store?: RateLimitStore;
+}): MiddlewareHandler;
+```
+- Sets `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset` headers and returns `429` (`Retry-After`) when exceeded.
+- `DatabaseRateLimitStore` persists counters in `_astrake_rate_limits` across SQLite, MySQL, and PostgreSQL.
+
+---
+
+## 8. Realtime (`realtime.ts`, `AstrakeRealtimeHub`)
+
+```typescript
+export type SseAuthOptions = (
+  | { mode: "bearer-header"; secret?: string }
+  | { mode: "query-token"; secret?: string }
+  | { mode: "none" }
+) & {
+  heartbeatIntervalMs?: number;
+  tenantId?: string;
+  scope?: { field: string; value: unknown };
+};
+
+export interface RealtimeHubOptions {
+  heartbeatIntervalMs?: number; // default: 25_000 (0 disables)
+  maxReplayBuffer?: number;     // default: 100
+}
+
+export class AstrakeRealtimeHub implements AstrakeRealtime {
+  constructor(authSecret?: string, options?: RealtimeHubOptions);
+  publish(payload: ResourceEventPayload): void;
+  broadcast(topic: string, data: unknown): void;
+  publishToTenant(tenantId: string, topic: string, data: unknown): void;
+  subscribe(resource: string, listener: (payload: ResourceEventPayload) => void): () => void;
+  createSseResponse(resource: string, c?: Context, options?: SseAuthOptions): Promise<Response>;
+  createTenantSseResponse(tenantId: string, topic: string, c?: Context, options?: SseAuthOptions): Promise<Response>;
+  attachSocket(resource: string, socket: SocketLike, meta?: SocketMeta): void;
+  detachSocket(resource: string, socket: SocketLike): void;
+  close(): void;
+}
+```
+- SSE streams return `ReadableStream<Uint8Array>` with headers `content-type: text/event-stream`, `cache-control: no-cache`, `connection: keep-alive`, initial `event: ready` frame, optional `Last-Event-ID` / `?lastEventId=` replay, and `: ping\n\n` heartbeats.
+- Resource `/events` and `/ws` endpoints invoke full `authorize()` (including `afterVerify` and `checkPermission("GET_LIST")`) and support JWT tokens via `Authorization: Bearer ...`, `?token=`, or `Sec-WebSocket-Protocol: astrake-jwt.<token>` / `bearer.<token>`.
+
+---
+
+## 9. Migrations & SQLite Backups (`migrations.ts`, `sqlite-backup.ts`)
+
+```typescript
+class AstrakeMigrationEngine {
+  constructor(db: AstrakeDatabase, config: ResolvedAstrakeConfig, logger?: AstrakeLogger);
+  run(): Promise<void>;
+  status(): Promise<{ applied: MigrationRecord[]; pending: string[] }>;
+  applyPending(opts?: { dryRun?: boolean }): Promise<{ name: string; success: boolean; dryRun?: boolean; sql?: string; error?: string }[]>;
+}
+
+function backupSqliteDatabase(
+  url: string,
+  logger?: { event: (cat: string, msg: string) => void },
+  options?: { sql?: SQL; maxRetainedBackups?: number }
+): Promise<string | undefined>;
+
+function restoreSqliteBackup(
+  url: string,
+  backupPath: string,
+  logger?: { event: (cat: string, msg: string) => void }
+): Promise<void>;
+```
+- Filenames match `YYYYMMDD_NNN_description.sql`; SHA-256 checksums are verified against `_migrations`.
+- When `blockDestructive: true` (default in `production`), regex checks reject `DROP TABLE`, `DROP COLUMN`, `TRUNCATE`, and `DELETE FROM`.
+
+---
+
+## 10. Services, Query, Scheduler, Upload, Export, Events, Logger & Utils
+
+### AI Gateway (`ai.ts`)
+```typescript
+function createAIService(cfg: AstrakeAIConfig, sql?: SQL, client?: "sqlite" | "mysql" | "postgresql"): AstrakeAIService;
+// AstrakeAIService:
+//   complete(prompt: string): Promise<string>
+//   chat(options: { messages: AstrakeAIChatMessage[]; provider?: AIProvider; model?: string; responseFormat?: "text" | "json" }): Promise<string>
+//   getUsage(options?: { provider?: AIProvider; since?: Date }): Promise<{ totalInputTokens: number; totalOutputTokens: number; totalCostUsd: number; requests: number }>
+//   test(): Promise<{ ok: boolean; error?: string }>
+```
+- Supports `"gemini"` (uses `x-goog-api-key` header and joins multiple `system` messages), `"openai"`, `"anthropic"`, `"kilo"`, and `"custom"`.
+- When `source: "db"`, reads keys: `ai_provider`, `ai_api_key`, `ai_api_base_url`, `ai_model`, `ai_token_tracking`.
+- When `tokenTracking: true` and `sql` is supplied, logs token/cost usage into `_ai_usage_log`.
+
+### Email Service (`email.ts`)
+```typescript
+function createEmailService(cfg: AstrakeEmailConfig, sql?: SQL, client?: "sqlite" | "mysql" | "postgresql"): AstrakeEmailService;
+// AstrakeEmailService:
+//   send(options: { to: string | string[]; subject: string; html: string; text?: string }): Promise<void>
+//   test(): Promise<{ ok: boolean; error?: string }>
+```
+- When `source: "db"`, reads keys: `smtp_host`, `smtp_port`, `smtp_secure`, `smtp_user`, `smtp_pass`, `smtp_from_name`, `smtp_from_email`.
+
+### Programmatic Query Executor (`query.ts`)
+```typescript
+function createQueryExecutor(): QueryExecutor;
+// execute(descriptor: QueryDescriptor, context: { auth?: AstrakeAuthResult; resources: DefineResourceResult[]; database: AstrakeDatabase }): Promise<QueryResult>
+// QueryDescriptor: { resource, filters?: { field, operator?, value }[], sort?: { field, direction? }, limit?, offset?, include?: string[], computed?: string[] }
+```
+- Evaluates `filter.operator` (`eq` or `${field}__${operator}`), batches `include` relations, resolves `computed` fields, enforces permissions, and redacts `visibleTo` fields.
+
+### Scheduler (`scheduler.ts`)
+```typescript
+function startScheduler(tasks: AstrakeScheduledTask[], ctx: SchedulerContext): { stop: () => Promise<void>; readonly taskCount: number };
+```
+- Runs enabled tasks via `Bun.cron`, retries with exponential backoff (`retryDelay` × 2^attempt), rethrows on exhaustion so `onError` runs and failure is logged to `_astrake_cron_log`, and drains active tasks in `stop()`.
+
+### Upload & CSV Export (`upload.ts`, `export.ts`)
+```typescript
+function hasFileFields(resource: DefineResourceResult): boolean;
+function handleFileUpload(c: Context, resource: DefineResourceResult, config: ResolvedAstrakeConfig): Promise<Record<string, string | string[]>>;
+function serveUploadedFile(filename: string, uploadDir: string): Promise<Response>; // sets CSP: sandbox; default-src 'none', nosniff, Content-Disposition: attachment
+function exportToCsv(records: Record<string, unknown>[], resource: DefineResourceResult, options?: ResourceExportCsvOptions): string;
+function getCsvFilename(resource: DefineResourceResult, options?: ResourceExportCsvOptions): string;
+```
+
+### Event Bus, Logger, Pagination & Scaffolding
+- `AstrakeEventEmitter<AstrakeEventMap>`: `.on(event, listener)` (returns unsubscribe `() => void`) and `.emit(event, payload)`. Events: `"lifecycle:init"`, `"lifecycle:ready"`, `"lifecycle:close"`, `"db:transaction:before"`, `"db:transaction:after"`, `"db:transaction:rollback"`, `"resource:create:before"`, `"resource:create:after"`, `"resource:update:before"`, `"resource:update:after"`, `"resource:delete:before"`, `"resource:delete:after"`, `"realtime:message"`, `` `resource:${name}:afterCreate` ``, `` `resource:${name}:afterUpdate` ``, `` `resource:${name}:afterDelete` ``.
+- `AstrakeLogger(level: "silent" | "minimal" | "verbose")`: `.banner()`, `.request()`, `.event()`, `.error()`, `.info()`.
+- `parsePagination(c, defaultPageSize?, maxPageSize?)`: returns `{ page, pageSize }` with `Number.isFinite` `NaN` protection.
+- `paginated(rows, meta)`: returns `{ total, page, pageSize, totalPages, hasNextPage, nextCursor? }`.
+- `detectExistingBunApp`, `runInitWizard`, `scaffoldAstrakeProject`: programmatic scaffolding APIs.
+- Re-exported from `@hono/zod-openapi`: `OpenAPIHono`, `createRoute`, `z`.
+
+---
+
+## 11. HTTP Endpoints, Internal Tables, Env Vars & Common Pitfalls
+
+### System Endpoints
+- `GET /health` & `GET /__astrake/health`: runs `SELECT 1`; returns `200` (`{ ok: true, status: "healthy", ... }`) or `503` (`degraded`).
+- `GET /__astrake/metrics`: JSON or Prometheus text (`astrake_requests_total`, `astrake_errors_total`, `astrake_request_duration_ms_sum`, `astrake_uptime_seconds`, `astrake_http_responses_total`) when `?format=prometheus` or `Accept: text/plain`.
+- `GET /__astrake/openapi.json` & `GET /__astrake/docs`: enabled when `docs.enabled === true`.
+- `GET {upload.serveAt ?? "/__astrake/uploads"}/:filename`: serves stored uploads with sandbox headers.
+
+### Internal Database Tables
+`_migrations`, `_audit_logs`, `_idempotency_keys`, `_ai_usage_log`, `_astrake_cron_log`, `_astrake_rate_limits`.
+
+### Environment Variables Used by Starter / Wizard / Tests
+- `ASTRAKE_STATIC_TOKEN`, `ASTRAKE_JWT_SECRET` (generated by `init-wizard.ts`)
+- `ASTRAKE_CONFIG` (starter MySQL/PG scripts), `TEST_PG_URL` (PostgreSQL test harness)
+
+### Common AI Coding Pitfalls to Avoid
+1. **Never emit legacy names:** Do not generate `lumora.config.ts`, `initLumora`, `defineLumoraConfig`, `LumoraHttpError`, `c.var.lumoraJson`, `/__lumora/*`, `lumora_*` metrics, or `lumora` CLI commands (those were retired in `1.0.0`).
+2. **Keep config & resource keys exact:** Top-level config uses `database:` (not `db:`), `auth.mode` (not `auth.type`), `api: { base, version }` (not root `base`). Resource fields sit directly under `fields: { ... }`; upload rules sit under `fileOptions: { accept, maxSize, maxCount }`; `permissions.roles` is `string[]`.
+3. **Call `mountModule()` before serving requests:** `mountModule()` registers Hono routes and merges OpenAPI paths at boot before `Bun.serve` dispatches traffic.
+4. **Never inspect external docs websites:** External `astrake.com` pages do not exist; verify types in `node_modules/@astrake/server/` or https://github.com/astrake-india/astrake-server.
+5. **Assume nothing about guarantees:** Always write tests, validate inputs (`validate()`, Zod), configure auth/CORS/TLS properly for your target environment, and review generated SQL migrations.

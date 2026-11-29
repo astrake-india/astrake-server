@@ -1,29 +1,23 @@
 # Claude Code Instructions — `@astrake/server`
 
-## Build, Typecheck & Test Commands
+## Primary Sources of Truth
 
-- **Full CI-parity validation:** `bun run validate` (runs typecheck, `bun test --jobs=1`, build, and version sync)
-- **Typecheck:** `bun run check` and strict `bun run typecheck`
-- **Test suite:** `bun test --jobs=1` (runs all SQLite + PG integration tests when `TEST_PG_URL` is set in `.env`)
-- **Build:** `bun run build`
+- **`AGENTS.md`:** Consumer vs monorepo contributor rules, Release Gate Rule, validation & OIDC release workflow.
+- **`llms-full.txt`:** 100% compiler-verified signatures, config/resource contracts, HTTP envelopes, DB methods, and defaults.
+- **`docs/CREDITS.md` & `docs/LEGAL.md`:** Upstream open-source tools (Bun, Hono, `@hono/zod-openapi`, Zod, Nodemailer, TypeScript) and strict "as-is, no guarantees" license terms.
+- All documentation stays strictly inside https://github.com/astrake-india/astrake-server (do not reference external documentation websites).
 
-## Architectural Guidelines
+## Verification Commands
 
-- **Slim Framework:** Keep `@astrake/server` focused on typed config (`astrake.config.ts`), schema-first resources (`defineResource`), and mounted `OpenAPIHono` procedural modules (`mountModule`). Do not introduce external ORMs or worker queues.
-- **Canonical Naming (`v1.0.0`):** Use `initAstrakeServer`, `defineAstrakeConfig`, `AstrakeHttpError`, `AstrakeDatabase`, `AstrakeConfig`, `AstrakeHonoVariables`, `/__astrake/*` routes, and `astrake-server` CLI exclusively.
-- **Three-Client Parity:** Keep SQLite, MySQL, and PostgreSQL working via `import { SQL } from "bun"`. Keep dialect-specific SQL inside `packages/core/src/db.ts`.
-- **Types-First & Strict TS:** Update `packages/core/src/types.ts` first for public API changes. Never use `as any` to bypass compiler errors.
-- **Consult `AGENTS.md` and `llms-full.txt`** for complete contracts and the Release Gate Rule (`db.ts`, `pg-*.test.ts`, `.github/workflows/*.yml`, `bun-types` changes require a PR with green CI).
+- `bun run validate` — CI-parity pipeline (`check` → `bun test --jobs=1` → `build` → `version:sync`)
+- `bun run typecheck` — Strict TypeScript check (`noUncheckedIndexedAccess` on core)
+- `bun test --jobs=1` — Sequential test suite (SQLite + PostgreSQL tests when `TEST_PG_URL` is configured in `.env`)
 
-## Procedural Endpoints (`v1.0.0`)
+## Core Conventions
 
-- Mount sub-routers via `mountModule(path, router, { protected: true, roles: [...], audit: true, rateLimit: true, openApiTags: [...] })`.
-- Use `OpenAPIHono<{ Variables: AstrakeHonoVariables }>()` and `validate({ json, query, params })`. Read validated payloads from `c.var.valid`.
-- Return envelopes via `c.var.ok()`, `c.var.list()`, `c.var.created()`, `c.var.noContent()`, and `c.var.fail()`.
-- Throw `AstrakeHttpError` for controlled HTTP failures.
-- Wrap custom SQL lists in `c.var.db.page(fragment, opts)`.
-
-## Commit & Release Rules
-
-- Use Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, `ci:`).
-- Never manually run `npm publish`. Bump `VERSION`, run `bun run release:prep`, verify with `bun run validate && bun run typecheck`, and merge via PR to `main` (OIDC Trusted Publishing handles npm).
+1. **Composition Over Bloat:** Keep `@astrake/server` as a slim typed composition layer over `bun` `SQL`, `Hono`, `OpenAPIHono`, `Zod`, `Bun.cron`, and `Nodemailer`. Never add external ORMs or external job queues.
+2. **Canonical `1.0.x` Naming:** Use `astrake.config.ts`, `defineAstrakeConfig`, `defineResource`, `initAstrakeServer`, `AstrakeDatabase`, `AstrakeHttpError`, `/__astrake/*`, `astrake_*`, and `astrake-server` CLI exclusively.
+3. **Types-First & Strict TS:** Edit `packages/core/src/types.ts` before changing public surfaces. Check `node_modules/bun-types/*.d.ts` before using `bun:*` APIs; never use `as any`.
+4. **Database Parity:** Keep SQLite, MySQL, and PostgreSQL working equally through `import { SQL } from "bun"` inside `packages/core/src/db.ts`.
+5. **Procedural Routes:** Use `new OpenAPIHono<{ Variables: AstrakeHonoVariables }>()`, `validate()`, `c.var.ok/list/created/noContent/fail`, `AstrakeHttpError`, `c.var.db.page()`, and `server.mountModule()`.
+6. **Commits & Releases:** Use Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, `ci:`). Update `llms-full.txt`, `llms.txt`, `README.md`, and `docs/*` alongside any public API changes. Never run `npm publish` manually.
