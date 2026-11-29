@@ -1,7 +1,7 @@
 {
   "name": "@astrake/server",
-  "version": "1.0.0",
-  "description": "Slim Bun + Hono typed API framework — SQLite/MySQL/PostgreSQL, file-based resources, REST/SSE/WebSocket endpoints, JWT/custom auth, cryptographic audit logs, governance & idempotency middlewares, OpenAPI 3.1.0, AI gateway, and CLI scaffolding.",
+  "version": "1.0.1",
+  "description": "Typed Bun + Hono composition toolkit for building APIs over standard open-source tools (SQLite/MySQL/PostgreSQL, OpenAPI 3.1.0, Zod, SSE/WebSocket, Nodemailer). Provided as-is with no guarantees.",
   "author": "Anuvab Chakraborty (https://github.com/madlybong)",
   "license": "MIT",
   "type": "module",
@@ -37,13 +37,9 @@
     "url": "git+https://github.com/astrake-india/astrake-server.git",
     "directory": "packages/core"
   },
-  "homepage": "https://astrake.com/developers/astrake-server/",
+  "homepage": "https://github.com/astrake-india/astrake-server#readme",
   "bugs": {
     "url": "https://github.com/astrake-india/astrake-server/issues"
-  },
-  "funding": {
-    "type": "github",
-    "url": "https://github.com/sponsors/madlybong"
   },
   "publishConfig": {
     "access": "public",
@@ -52,15 +48,17 @@
   },
   "files": [
     "dist",
+    "LICENSE",
     "README.md",
+    "CREDITS.md",
     "CHANGELOG.md",
     "llms.txt",
     "llms-full.txt",
     "AGENTS.md"
   ],
   "scripts": {
-    "prepack": "bun -e \"for (const f of ['README.md','CHANGELOG.md','llms.txt','llms-full.txt','AGENTS.md']) await Bun.write(f, await Bun.file('../../' + f).text())\"",
-    "postpack": "bun -e \"import { unlinkSync } from 'fs'; for (const f of ['README.md','CHANGELOG.md','llms.txt','llms-full.txt','AGENTS.md']) { try { unlinkSync(f) } catch(e){} }\"",
+    "prepack": "bun -e \"for (const [src, dst] of [['../../LICENSE','LICENSE'],['../../README.md','README.md'],['../../docs/CREDITS.md','CREDITS.md'],['../../CHANGELOG.md','CHANGELOG.md'],['../../llms.txt','llms.txt'],['../../llms-full.txt','llms-full.txt'],['../../AGENTS.md','AGENTS.md']]) await Bun.write(dst, await Bun.file(src).text())\"",
+    "postpack": "bun -e \"import { unlinkSync } from 'fs'; for (const f of ['LICENSE','README.md','CREDITS.md','CHANGELOG.md','llms.txt','llms-full.txt','AGENTS.md']) { try { unlinkSync(f) } catch(e){} }\"",
     "build": "bun -e \"import { rmSync } from 'fs'; try { rmSync('dist', { recursive: true }) } catch(e) {} \" && tsc -p tsconfig.build.json && bun build ./src/index.ts ./bin/init.ts --outdir ./dist --target bun --packages external",
     "check": "tsc -p ./tsconfig.json",
     "typecheck": "tsc -p ./tsconfig.strict.json"

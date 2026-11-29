@@ -12,7 +12,7 @@ bun run validate
 
 ### Local PostgreSQL Setup (Optional)
 
-`bun test --jobs=1` runs the full suite across all test files. The 4 PostgreSQL integration test files (`pg-connection.test.ts`, `pg-crud.test.ts`, `pg-migrations.test.ts`, `pg-realtime.test.ts`, totaling 6 tests) read `TEST_PG_URL` from `.env` (defaulting to `postgres://astrake_test:astrake_test@localhost:5432/astrake_test` in `packages/core/test/pg.config.ts`):
+`bun test --jobs=1` runs the full suite across all test files. The 4 PostgreSQL integration test files (`pg-connection.test.ts`, `pg-crud.test.ts`, `pg-migrations.test.ts`, `pg-realtime.test.ts`, totaling 6 tests) read `TEST_PG_URL` from `.env` (defaulting to `postgres://astrake_test:astrake_test@localhost:5432/astrake_test` in [`packages/core/test/pg.config.ts`](../packages/core/test/pg.config.ts)):
 
 1. Install PostgreSQL 16+ locally.
 2. Run the bootstrap SQL script as the `postgres` superuser:
@@ -27,7 +27,7 @@ bun run validate
    ```bash
    bun test --jobs=1
    ```
-   With local PostgreSQL running, all tests across all 38 files pass.
+   With local PostgreSQL running, all tests across all test files pass.
 
 ---
 
@@ -51,9 +51,9 @@ bun run validate
 
 ## Coding & Contribution Rules
 
-1. **Types First:** Update `packages/core/src/types.ts` before changing public runtime/config surfaces.
-2. **Keep It Slim:** Avoid external ORMs, DI frameworks, or background job queues. Keep DB dialect logic inside `packages/core/src/db.ts`.
+1. **Types First:** Update [`packages/core/src/types.ts`](../packages/core/src/types.ts) before changing public runtime/config surfaces.
+2. **Keep It Slim:** Avoid external ORMs, DI frameworks, or external job queues. Keep DB dialect logic inside [`packages/core/src/db.ts`](../packages/core/src/db.ts).
 3. **Read `bun-types` First:** Check `node_modules/bun-types/*.d.ts` before using any `bun:*` API.
 4. **Release Gate Rule (Branch + PR Required):** Changes touching `packages/core/src/db.ts`, `packages/core/test/pg-*.test.ts`, `.github/workflows/*.yml`, or `bun-types` boundaries MUST go through a feature branch and Pull Request with green CI before merging to `main`.
-5. **Starter App & Docs Parity:** Update `apps/starter` and documentation (`README.md`, `llms.txt`, `llms-full.txt`, `docs/*`) in the same PR when public contracts change.
+5. **Starter App & Docs Parity:** Update `apps/starter` and documentation (`README.md`, `llms.txt`, `llms-full.txt`, `AGENTS.md`, `docs/*`) in the same PR when public contracts change. Keep all links strictly within this GitHub repository (no external documentation sites).
 6. **Pre-Commit Verification:** Always run `bun run validate && bun run typecheck` before pushing.

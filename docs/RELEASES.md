@@ -20,7 +20,7 @@ bun run version:check
 
 ## Automated Release Flow (`release.yml`)
 
-Releases are fully automated by [`.github/workflows/release.yml`](../.github/workflows/release.yml) using **npm OIDC Trusted Publishing** and Sigstore build provenance (`--provenance`).
+Releases are automated by [`.github/workflows/release.yml`](../.github/workflows/release.yml) using **npm OIDC Trusted Publishing** and Sigstore build provenance (`--provenance`).
 
 ### Standard Release Workflow
 
@@ -35,7 +35,7 @@ Releases are fully automated by [`.github/workflows/release.yml`](../.github/wor
    ```bash
    git commit -am "chore(release): bump version to X.Y.Z"
    ```
-6. Merge to `main` (or push a `v*` tag).
+6. Merge via PR to `main` (or push a `v*` tag).
 
 When `VERSION` changes on `main` (or a `v*` tag is pushed), `release.yml` automatically:
 
@@ -45,10 +45,10 @@ When `VERSION` changes on `main` (or a `v*` tag is pushed), `release.yml` automa
 4. Runs `bun run build` and `bun run test` (against the PostgreSQL 16 service container).
 5. Runs `bun run changelog` and commits any `CHANGELOG.md` update.
 6. Tags `vX.Y.Z` and creates a GitHub Release with `packages/core/*.tgz` and release notes extracted from `CHANGELOG.md`.
-7. Publishes `@astrake/server` to `https://registry.npmjs.org/` with `npm publish --provenance --access public` (falling back to `npm stage publish --provenance --access public` when required by OIDC scope), executing `packages/core/package.json`'s `prepack`/`postpack` scripts to bundle `README.md`, `CHANGELOG.md`, `llms.txt`, `llms-full.txt`, and `AGENTS.md` into the npm tarball.
+7. Publishes `@astrake/server` to `https://registry.npmjs.org/` with `npm publish --provenance --access public` (falling back to `npm stage publish --provenance --access public` when required by OIDC scope), executing `packages/core/package.json`'s `prepack`/`postpack` scripts to bundle `LICENSE`, `README.md`, `CREDITS.md` (copied from `docs/CREDITS.md`), `CHANGELOG.md`, `llms.txt`, `llms-full.txt`, and `AGENTS.md` alongside `dist/` into the npm tarball.
 
 > [!IMPORTANT]
-> Never run `npm publish` manually or create manual GitHub Releases. Authentication is handled via GitHub Actions OIDC (`id-token: write`) configured for `astrake-india/astrake-server` (`release.yml`) on npmjs.com — no `NPM_TOKEN` secret is used.
+> Never run `npm publish` manually or create manual GitHub Releases. Authentication uses GitHub Actions OIDC (`id-token: write`) configured for `astrake-india/astrake-server` (`release.yml`) on npmjs.com — no `NPM_TOKEN` secret is used.
 
 ---
 
@@ -62,6 +62,7 @@ When `VERSION` changes on `main` (or a `v*` tag is pushed), `release.yml` automa
 | Access | `public` |
 | Provenance | `true` (OIDC Trusted Publishing) |
 | Repository | `https://github.com/astrake-india/astrake-server` |
+| Homepage | `https://github.com/astrake-india/astrake-server#readme` |
 | CLI Binary | `astrake-server` |
 
 ---

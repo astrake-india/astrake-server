@@ -4,6 +4,23 @@
 
 ---
 
+## [1.0.1] — 2026-11-29
+
+### Documentation & Attribution
+
+- **GitHub-Only Documentation:** Removed all dead external website links (`astrake.com`) across `README.md`, `llms.txt`, `llms-full.txt`, `docs/LEGAL.md`, `packages/core/package.json` (`homepage` now points to `https://github.com/astrake-india/astrake-server#readme`), and GitHub repository metadata. Deleted the stale `docs/archive/` directory.
+- **Open-Source Credits (`docs/CREDITS.md`):** Added dedicated attribution and licensing credits for upstream open-source projects ([Bun](https://bun.sh), [Hono](https://hono.dev), [@hono/zod-openapi](https://github.com/honojs/middleware), [Zod](https://zod.dev), [Nodemailer](https://nodemailer.com), [TypeScript](https://www.typescriptlang.org), SQLite, PostgreSQL, MySQL, and open web specifications) and linked it prominently from `README.md` and `docs/LEGAL.md`.
+- **Composition Positioning & No-Guarantees Posture:** Framed `@astrake/server` accurately across `README.md`, `docs/PROJECT.md`, `docs/ARCHITECTURE.md`, `docs/LEGAL.md`, and `SECURITY.md` as a typed composition toolkit over standard open-source tools, with an explicit **"as-is / strictly no feature guarantees"** disclaimer.
+
+### Agentic AI Context & Package Contents
+
+- **100% Compiler-Verified `llms-full.txt`:** Expanded `llms-full.txt` against generated `.d.ts` declarations (`packages/core/dist/src/*.d.ts`) to cover every public export, config/resource option, `AstrakeDatabase` method, `AstrakeRealtimeHub` method, governance/idempotency middleware, service method (`createAIService`, `createEmailService`, `createQueryExecutor`, `startScheduler`), envelope format, internal table, environment variable, and common AI pitfall.
+- **Split `AGENTS.md` & Zero-Drift Adapters:** Structured `AGENTS.md` cleanly into Part A (Consumer Applications) and Part B (Monorepo Contributors), and aligned `llms.txt`, `CLAUDE.md`, `.cursorrules`, `.github/copilot-instructions.md`, and `.agents/*`.
+- **CLI AI Scaffolding (`init-wizard.ts`):** Upgraded `astrake-server init` to generate consumer `AGENTS.md`, tailored `.cursorrules`, `llms.txt`, and `ASTRAKE_SETUP.md` pointing to `node_modules/@astrake/server/llms-full.txt`.
+- **npm Tarball Completeness (`packages/core/package.json`):** Updated `files`/`prepack`/`postpack` to bundle `LICENSE` and `CREDITS.md` alongside `README.md`, `CHANGELOG.md`, `llms.txt`, `llms-full.txt`, `AGENTS.md`, and `dist/`.
+
+---
+
 ## [1.0.0] — 2026-11-29
 
 ### ⚠ Breaking Changes & `@astrake/lumora-server@0.9.x` → `@astrake/server@1.0.0` Migration Guide

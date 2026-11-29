@@ -1,79 +1,73 @@
 # `@astrake/server` Agent Guide
 
-Operating guide for AI coding agents working in the `@astrake/server` monorepo and in parent applications consuming `@astrake/server` (`v1.0.0`).
+Operating instructions for AI coding agents working either **(A) in applications consuming `@astrake/server`** or **(B) inside the `astrake-server` monorepo**.
 
-## Mission & Architecture
+> **Documentation Scope & No-Guarantee Notice:** All official documentation lives strictly inside https://github.com/astrake-india/astrake-server (no external docs website exists). `@astrake/server` composes standard open-source tools (**Bun**, **Hono**, **`@hono/zod-openapi`**, **Zod**, **Nodemailer**, **TypeScript**, and **SQLite / PostgreSQL / MySQL** — see [`docs/CREDITS.md`](./docs/CREDITS.md)) and **strictly does not guarantee any feature itself** ([`LICENSE`](./LICENSE), [`docs/LEGAL.md`](./docs/LEGAL.md)).
 
-`@astrake/server` is a slim, hardened Bun + Hono framework, not a plugin-heavy platform. Keep the repository aligned with this model:
-- **One published package:** `packages/core` → `@astrake/server`
+---
+
+## Part A — For Agents Building Consumer Applications (`@astrake/server`)
+
+### 1. Where to Read Verified Contracts First
+Before writing or editing application code, inspect the files bundled directly inside your installed package:
+- `node_modules/@astrake/server/llms-full.txt` — 100% compiler-verified signatures, defaults, HTTP routes, SQL tables, and exports
+- `node_modules/@astrake/server/llms.txt` — Quick reference and canonical examples
+- `node_modules/@astrake/server/CREDITS.md` & `LICENSE` — Upstream open-source tools and warranty terms
+
+Never guess config keys, export names, or legacy `Lumora*` APIs from memory.
+
+### 2. Core Workflow & File Separation
+Keep consumer apps cleanly separated:
+1. `astrake.config.ts` — `defineAstrakeConfig({ name, mode, api, auth, database, routes, migrations, ... })`.
+2. `src/resources/*.ts` — Declarative `defineResource({ resource, fields, ... })` schemas.
+3. `src/routes/*.ts` — Procedural `new OpenAPIHono<{ Variables: AstrakeHonoVariables }>()` routers mounted at boot via `server.mountModule(...)` before `Bun.serve(...)`.
+4. `src/services/*.ts` — Domain logic & external integrations invoked from routes or hooks.
+5. `migrations/*.sql` — Plain SQL (`YYYYMMDD_NNN_description.sql`), managed with `bunx astrake-server migrate [--status | --dry-run]` and `bunx astrake-server sfe-prep`.
+
+### 3. Strict Consumer API Rules (`1.0.x`)
+- **Config keys:** Top-level uses `name`, `mode`, `api: { base, version }`, `database: { client, url }`, `auth: { mode }`, `routes: { dir }`. Never emit `db:`, `auth.type:`, or root `base:`.
+- **Resource schema:** Put fields directly under `fields: { ... }`. Use `fileOptions: { accept, maxSize, maxCount }`, `permissions.roles: string[]`, `auth: { mode: "inherit" | "public" | "protected" }`, and lowercase `updateMethod: "put" | "patch" | "both"`.
+- **Procedural routes:** Validate with `validate({ json, query, params })` or `createRoute`, read validated inputs from `c.var.valid`, return `c.var.ok()`, `c.var.list()`, `c.var.created()`, `c.var.noContent()`, or `c.var.fail()`, throw `AstrakeHttpError` for HTTP errors, and paginate custom SQL lists with `c.var.db.page(fragment, opts)`.
+- **Security & ops responsibility:** `auth.mode: "disabled"` fails in `production`, and helpers like `permissions`, `rateLimit`, `idempotency`, `auditHashChain`, `enforceSoD`, `requireThreshold`, `requireTimeWindow`, and `requirePolicy` must be explicitly wired and tested for your own domain requirements.
+
+---
+
+## Part B — For Agents Contributing to the `astrake-server` Monorepo
+
+### 1. Mission & Repository Layout
+- **One published package:** `packages/core` → `@astrake/server` (CLI binary: `astrake-server`)
 - **One reference app:** `apps/starter` → `@astrake-server/starter`
-- **One main workflow:** typed config (`astrake.config.ts`) + schema-first resources (`defineResource`) + generated runtime (`initAstrakeServer`) + optional procedural `OpenAPIHono` modules (`mountModule`)
+- **Documentation & AI context:** `README.md`, `llms.txt`, `llms-full.txt`, `AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `.github/copilot-instructions.md`, `.agents/*`, `docs/*`, `CHANGELOG.md`, `SECURITY.md`
 
-Prefer extending the existing runtime over introducing package sprawl, external ORMs, or background worker layers.
+Prefer extending existing runtime modules over adding external ORMs, DI containers, external worker queues, or website links. Keep all documentation strictly self-contained inside this GitHub repository.
 
-## First Places to Read & Change Pattern
-
-- `packages/core/src/` — framework source (`types.ts`, `config.ts`, `resource.ts`, `runtime.ts`, `db.ts`, `auth.ts`, `middleware.ts`, `realtime.ts`, `migrations.ts`, etc.)
-- `apps/starter/` — reference Bun app showing config, resources, procedural routes, and migrations
-- Documentation & AI context: `README.md`, `llms.txt`, `llms-full.txt`, `docs/PROJECT.md`, `docs/ARCHITECTURE.md`, `docs/DEVELOPMENT.md`, `CHANGELOG.md`
-
-**Standard Change Pattern:**
-1. Update shared types in `packages/core/src/types.ts` first if the public surface changes.
-2. Update runtime/DB logic in `packages/core/src/runtime.ts`, `db.ts`, or adjacent modules.
-3. Demonstrate usage in `apps/starter`.
+### 2. Standard Change Pattern
+1. Update shared TypeScript contracts in `packages/core/src/types.ts` first if any public API changes.
+2. Update implementation modules (`packages/core/src/runtime.ts`, `db.ts`, etc.).
+3. Update or demonstrate usage in `apps/starter/`.
 4. Add or update tests under `packages/core/test/` or `apps/starter/tests/`.
-5. Update docs (`README.md`, `llms.txt`, `llms-full.txt`, `docs/*`) in the same change.
+5. Update `llms-full.txt`, `llms.txt`, `README.md`, `docs/*`, and AI adapters in the same PR so zero documentation drift occurs.
 
-## Agentic Hard Rules (Fail-Safe Workflow)
-
+### 3. Monorepo Hard Rules
 1. **Three-Environment Parity:**
-   - **Local:** Runs the full test suite (`bun test --jobs=1`) when `TEST_PG_URL` is configured in `.env` (4 `pg-*.test.ts` files containing 6 PG integration tests require PostgreSQL; all remaining tests run against in-memory/local SQLite).
+   - **Local:** `bun test --jobs=1` runs all 38+ test files including PostgreSQL integration tests (`pg-*.test.ts`) when `TEST_PG_URL` is configured in `.env`.
    - **CI Pull Request (`ci.yml`):** GitHub Actions with PostgreSQL 16 service container (`TEST_PG_URL=postgres://astrake_test:astrake_test@localhost:5432/astrake_test`).
    - **CI Release (`release.yml`):** Triggers on `VERSION` bump on `main` or `v*` tag push; publishes via **npm OIDC Trusted Publishing** (`--provenance`).
-2. **Release Gate Rule:** Any commit touching `packages/core/src/db.ts`, `packages/core/test/pg-*.test.ts`, `.github/workflows/*.yml`, or `bun-types` boundaries MUST go through a feature branch + Pull Request with green CI before merging to `main`. Never push these directly to `main`.
-3. **Type-First Research Rule:** Before writing code calling a native `bun:*` API (`SQL`, `Bun.serve`, `Bun.cron`, `Bun.CryptoHasher`, etc.), read the exact type definitions in `node_modules/bun-types/*.d.ts`. Never guess signatures or use `as any` to silence type errors.
-4. **Scratch File Policy:** Temporary scripts belong in `tools/scratch/` (git-ignored). Clean up all scratch files before committing.
+2. **Release Gate Rule:** Any commit touching `packages/core/src/db.ts`, `packages/core/test/pg-*.test.ts`, `.github/workflows/*.yml`, or `bun-types` boundaries MUST go through a feature branch + Pull Request with green CI before merging to `main`.
+3. **Type-First Research Rule:** Before calling native `bun:*` APIs (`SQL`, `Bun.serve`, `Bun.cron`, `Bun.CryptoHasher`, etc.), read the exact declarations in `node_modules/bun-types/*.d.ts`. Never guess signatures or silence errors with `as any`.
+4. **Database Dialect Seam:** Keep SQLite, MySQL, and PostgreSQL dialect differences (`quoteId`, placeholders, DDL) isolated inside `packages/core/src/db.ts` (and dialect-aware helpers in `ai.ts`, `email.ts`, `rate-limit.ts`).
+5. **Scratch File Policy:** Place temporary scripts only in `tools/scratch/` (git-ignored) and remove them before committing. Never commit `dist/`, `*.db`, `*.db-wal`, `*.db-shm`, `*.tgz`, or `.env`.
 
-## Procedural Route Heuristics (`v1.0.0`)
-
-When writing custom non-CRUD routes mounted via `mountModule`:
-1. **OpenAPI & Typing:** Use `new OpenAPIHono<{ Variables: AstrakeHonoVariables }>()` and mount via `mountModule()` at startup before dispatching requests so specs merge into `/__astrake/openapi.json`.
-2. **Validation:** Use `validate({ json, query, params })` or `OpenAPIHono` `createRoute` schemas; read typed inputs from `c.var.valid`.
-3. **Standard Envelopes:** Always return `c.var.ok(data, meta?)`, `c.var.list(rows, meta)`, `c.var.created(data)`, `c.var.noContent()`, or `c.var.fail(code, msg, status, details?)`.
-4. **Error Boundaries:** Throw `AstrakeHttpError` for controlled HTTP errors. Never leak raw stack traces.
-5. **Paginated Custom Queries:** Wrap custom list queries in `c.var.db.page(fragment, opts)` so responses obey pagination and `maxRows` bounds.
-6. **Governance & Idempotency:** Apply `idempotency({ store: "database" | "memory" })`, `enforceSoD()`, `requireThreshold()`, `requireTimeWindow()`, and `requirePolicy()` on sensitive mutations.
-7. **Secure Mounts:** Pass explicit bounds to `mountModule(path, router, { protected: true, roles: [...], rateLimit: true, audit: true, openApiTags: [...] })`.
-
-## Architectural Constraints (`v1.0.0`)
-
-- **Config Shape (`astrake.config.ts`):** Top-level config uses `name`, `mode`, `api: { base, version }`, `database: { client, url }`, `auth: { mode }`, `routes: { dir }`. Never hallucinate `db:`, `auth.type:`, or `base:`.
-- **Resource Schema:** Fields live directly under `fields: { ... }`. File options live under `fileOptions: { accept, maxSize, maxCount }`. `permissions.roles` is `string[]`. `auth` is `{ mode?: "inherit" | "public" | "protected" }`. `updateMethod` is lowercase `"put" | "patch" | "both"`.
-- **Auth Modes:** `"disabled"` is strictly blocked in `production`. Supported production modes: `"static"`, `"jwt"` (`claimMapping`, `refreshSecret`, `customClaims`, `afterVerify`, `signAstrakeJwt`, `rotateAstrakeTokens`), and `"custom"` (`verify(c)` + `afterVerify`).
-- **Database Layer:** Unified `import { SQL } from "bun"` inside `packages/core/src/db.ts` supporting `"sqlite"`, `"mysql"`, and `"postgresql"`. Keep all dialect-specific SQL in `db.ts`. File SQLite enables `WAL`, `busy_timeout = 5000`, `synchronous = NORMAL`, `foreign_keys = ON`, `cache_size = -64000`, plus `VACUUM INTO` auto-backup and restore on migration failure when `autoBackup: true`.
-- **Migrations:** Plain SQL files (`YYYYMMDD_NNN_description.sql`) or `embeddedFiles` via `astrake-server sfe-prep`. `status()` verifies SHA-256 checksums. Production defaults to `mode: "strict"` and `blockDestructive: true`.
-- **Audit Ledger:** `auditHashChain: true` or `audit: { hashChain: true }` enables SHA-256 hash chaining in `_audit_logs`, verifiable via `database.verifyAuditChain(tenantId?)`.
-- **Realtime:** Strictly opt-in via `realtime: { enabled: true }`. Supports `publishToTenant`, `createTenantSseResponse` (`query-token`, `bearer-header`, `none`), `: ping\n\n` heartbeats (`heartbeatIntervalMs`), and `Last-Event-ID` replay (`maxReplayBuffer`).
-- **Observability & Shutdown:** `/health` and `/__astrake/health` run live `SELECT 1` probes (`200` / `503`); `/__astrake/metrics` serves JSON and Prometheus (`astrake_*`) formats; `stop()` / `shutdown()` drains cron tasks, realtime streams, and SQLite WAL checkpoints.
-
-## Release & Validation
-
-Always run the full CI-parity pipeline before pushing or releasing:
+### 4. Validation & Release Commands
+Run the full CI-parity pipeline before pushing or opening a PR:
 ```bash
-bun run validate
+bun run validate && bun run typecheck
 ```
-(`validate` executes `tools/check.ts`, `bun test --jobs=1`, `tools/build.ts`, and `bun run version:sync`.) Also run `bun run typecheck` for strict `noUncheckedIndexedAccess` verification.
+(`validate` runs `tools/check.ts`, `bun test --jobs=1`, `tools/build.ts`, and `bun run version:sync`.)
 
-**Release Steps:**
-1. Update `VERSION`.
-2. Run `bun run release:prep` (runs `version:sync` + `changelog`).
+**Release workflow:**
+1. Update root `VERSION`.
+2. Run `bun run release:prep` (`version:sync` + `changelog`).
 3. Run `bun run validate && bun run typecheck`.
-4. Commit with Conventional Commits: `chore(release): bump version to X.Y.Z`.
-5. Push via PR to `main` — `release.yml` handles tagging, GitHub Releases, and npm OIDC Trusted Publishing (`--provenance`). Never run `npm publish` manually.
-
-## Safe-Change Checklist
-
-- Preserve the slim runtime model and clean `Astrake*` API surface.
-- Avoid tracking build/local files (`dist/`, `*.db`, `*.db-wal`, `*.db-shm`, `*.tgz`, `.env`).
-- Use Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, `ci:`).
-- Never document behavior that does not exist in code.
+4. Commit with Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, `ci:`) and open a PR to `main`.
+5. Merge after green CI — `.github/workflows/release.yml` creates the tag, GitHub Release, and publishes to npm with `--provenance`. Never run `npm publish` manually.

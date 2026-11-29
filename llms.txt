@@ -1,85 +1,66 @@
-# @astrake/server
+# `@astrake/server`
 
-> Slim, hardened **Bun + Hono** typed API framework (`v1.0.0`) — typed config (`astrake.config.ts`), file-based resources (`defineResource`), auto-generated REST/SSE/WebSocket endpoints, unified SQLite/MySQL/PostgreSQL engine, cryptographic SHA-256 audit chains, governance & idempotency middlewares, AI gateway, and OpenAPI 3.1.0 introspection.
+> Typed **Bun + Hono** composition toolkit for assembling complex backend applications from standard open-source tools (**Bun**, **Hono**, **`@hono/zod-openapi`**, **Zod**, **Nodemailer**, **TypeScript**, and **SQLite / PostgreSQL / MySQL**) through typed configuration (`astrake.config.ts`), schema-first resources (`defineResource`), and `OpenAPIHono` modules (`mountModule`).
 
-- **Docs:** https://astrake.com/developers/astrake-server/
-- **GitHub:** https://github.com/astrake-india/astrake-server
-- **npm:** https://www.npmjs.com/package/@astrake/server
+- **GitHub (All Official Docs):** https://github.com/astrake-india/astrake-server
+- **npm Package:** https://www.npmjs.com/package/@astrake/server
+- **Open-Source Credits:** [`docs/CREDITS.md`](./docs/CREDITS.md)
+- **No Guarantees Notice:** Provided **"as is"** under MIT (`LICENSE`, `docs/LEGAL.md`). `@astrake/server` strictly does not guarantee any feature, security property, or fitness for any purpose.
 
 ## Quick Start & CLI
 
 ```bash
-# Install
 bun add @astrake/server
-
-# Scaffold a new project (binary: astrake-server)
-bunx @astrake/server init
-
-# Migrations & SFE binary bundling
-bunx astrake-server migrate
+bunx @astrake/server init          # scaffold astrake.config.ts, resources, migrations, AI context
+bunx astrake-server migrate        # apply pending SQL migrations
 bunx astrake-server migrate --status
 bunx astrake-server migrate --dry-run
-bunx astrake-server sfe-prep
+bunx astrake-server sfe-prep       # generate migrations/_migrations_embedded.ts
 ```
 
-## Public API Exports (`@astrake/server`)
+## Public API Map (`@astrake/server`)
 
-| Export | Role |
+| Category | Exports |
 |---|---|
-| `defineAstrakeConfig` | Typed `astrake.config.ts` factory |
-| `defineResource` | File-based or inline resource schema |
-| `initAstrakeServer` | Boot runtime → `AstrakeInstance` |
-| `AstrakeDatabase` | Unified `import { SQL } from "bun"` engine |
-| `AstrakeHttpError`, `AstrakeDuplicateError` | Controlled error boundaries |
-| `OpenAPIHono`, `createRoute`, `z` | Re-exported from `@hono/zod-openapi` |
-| `validate`, `idempotency`, `rateLimit` | Validation, SHA-256 idempotency, rate limiting |
-| `requireAuth`, `requireRole`, `getPrincipal`, `requirePolicy`, `enforceSoD`, `requireThreshold`, `requireTimeWindow` | Governance & RBAC middlewares |
-| `signAstrakeJwt`, `rotateAstrakeTokens`, `verifyJwtToken`, `verifyAstrakeJwt` | HS256 Web Crypto JWT + refresh rotation |
-| `logAudit`, `createModuleContext`, `canonicalJson` | Procedural audit & module context |
-| `backupSqliteDatabase`, `restoreSqliteBackup`, `parsePagination`, `paginated` | Backup & pagination helpers |
+| Config & Resources | `defineAstrakeConfig`, `loadAstrakeConfig`, `resolveAstrakeConfig`, `validateAuth`, `defineResource`, `normalizeResourcePath` |
+| Runtime & Errors | `initAstrakeServer`, `createModuleContext`, `logAudit`, `AstrakeHttpError`, `AstrakeDuplicateError`, `AstrakeEventEmitter`, `AstrakeLogger` |
+| Database & Backup | `AstrakeDatabase`, `canonicalJson`, `type MigrationRecord`, `AstrakeMigrationEngine`, `backupSqliteDatabase`, `restoreSqliteBackup` |
+| Auth & JWT | `signAstrakeJwt`, `rotateAstrakeTokens`, `verifyJwtToken`, `verifyAstrakeJwt`, `resolveAuthFromContext` |
+| Middlewares & Validation | `requireAuth`, `requireRole`, `getPrincipal`, `requirePolicy`, `enforceSoD`, `requireThreshold`, `requireTimeWindow`, `idempotency`, `MemoryIdempotencyStore`, `validate`, `rateLimit`, `MemoryRateLimitStore`, `DatabaseRateLimitStore` |
+| Services & Utilities | `createAIService`, `createEmailService`, `createQueryExecutor`, `startScheduler`, `AstrakeRealtimeHub`, `exportToCsv`, `getCsvFilename`, `hasFileFields`, `handleFileUpload`, `serveUploadedFile`, `parsePagination`, `paginated`, `detectExistingBunApp`, `runInitWizard`, `scaffoldAstrakeProject` |
+| OpenAPI & Zod | `OpenAPIHono`, `createRoute`, `z` (from `@hono/zod-openapi`) |
 
-## Core Architectural Invariants (`v1.0.0`)
+## Core Contracts (`1.0.x`)
 
-1. **Config Shape (`astrake.config.ts`)**: Required top-level keys are `name`, `mode` (`"development" | "production" | "test"`), `api: { base, version }`, `auth`, and `database`. Never use legacy `db:`, `auth.type:`, or `base:`.
-2. **Resource Definition**: `defineResource({ resource, fields, ... })`. Fields live directly under `fields: { ... }`. Supported `FieldType`: `"string" | "number" | "boolean" | "json" | "datetime" | "file" | "file[]"`. File validation uses `fileOptions: { accept, maxSize, maxCount }`. `permissions.roles` is `string[]`. `auth` on resources is `{ mode?: "inherit" | "public" | "protected" }`. `updateMethod` is `"put" | "patch" | "both"`.
-3. **Database Engine**: Uses native `import { SQL } from "bun"` supporting `"sqlite"`, `"mysql"`, and `"postgresql"`. File SQLite auto-enables `WAL`, `busy_timeout = 5000`, `synchronous = NORMAL`, `foreign_keys = ON`, `cache_size = -64000`, and `VACUUM INTO` auto-backup in production (`autoBackup: true`).
-4. **Realtime (Opt-In)**: `/events` (SSE) and `/ws` (WebSocket) mount only when `realtime: { enabled: true }`. Supports `publishToTenant`, `createTenantSseResponse` (`query-token`, `bearer-header`, `none`), `: ping\n\n` heartbeats (`heartbeatIntervalMs`, default `25000`), and `Last-Event-ID` replay (`maxReplayBuffer`, default `100`).
-5. **Auth Modes**: `"disabled"` (blocked in `production`), `"static"`, `"jwt"` (`claimMapping`, `refreshSecret`, `customClaims`, `afterVerify`, `signAstrakeJwt`, `rotateAstrakeTokens`), and `"custom"` (`verify(c)` + `afterVerify`). Constant-time comparison is enforced on tokens/signatures.
-6. **Migrations**: Plain SQL files (`YYYYMMDD_NNN_desc.sql`) or `embeddedFiles` via `astrake-server sfe-prep`. `status()` verifies SHA-256 checksums; production defaults to `mode: "strict"` and `blockDestructive: true`.
-7. **Audit & Delta Sync**: `audit: true` or `audit: { hashChain: true }` writes `_audit_logs` with monotonic UUIDv7 IDs and SHA-256 hash chaining (`database.verifyAuditChain(tenantId?)`). List endpoints support `?since=<ISO>` (`updated_at > since`), `?search=`, `?sort=`, `?cursor=`, `?include=`, and `__gt|gte|lt|lte|neq|in|nin|like|ilike|isnull|notnull`.
-8. **System Endpoints**: `GET /health`, `GET /__astrake/health` (live `SELECT 1` probe returning `200`/`503`), `GET /__astrake/metrics` (`astrake_*` JSON & `?format=prometheus`), `GET /__astrake/openapi.json`, `GET /__astrake/docs`, `GET /__astrake/uploads/:filename`.
+1. **Config (`astrake.config.ts`):** Top-level keys are `name`, `mode` (`"development" | "production" | "test"`), `api: { base, version }`, `auth`, `database`, `routes`, `migrations`, `realtime`, `rateLimit`, `upload`, `schedule`, `ai`, `email`, `multiTenancy`, `cors`, `docs`, `logging`, `auditHashChain`. Never use `db:`, `auth.type:`, or root `base:`.
+2. **Resource Schema (`defineResource`):** Put fields directly under `fields: { ... }` (`string | number | boolean | json | datetime | file | file[]`). File constraints live in `fileOptions: { accept, maxSize, maxCount }`. `permissions.roles` is `string[]`. `auth` is `{ mode?: "inherit" | "public" | "protected" }`. `updateMethod` is `"put" | "patch" | "both"`.
+3. **Database (`import { SQL } from "bun"`):** Supports `client: "sqlite" | "mysql" | "postgresql"`. File SQLite defaults to `WAL`, `busy_timeout = 5000`, `synchronous = NORMAL`, `foreign_keys = ON`, `cache_size = -64000`, and `VACUUM INTO` auto-backup in `production` (`autoBackup: true`).
+4. **Realtime (Opt-In):** `/events` (SSE) and `/ws` (WebSocket) mount only when `realtime: { enabled: true }`. `AstrakeRealtimeHub` supports `publishToTenant`, `createTenantSseResponse` (`query-token`, `bearer-header`, `none`), `: ping\n\n` heartbeats (`25000ms`), and `Last-Event-ID` replay (`100`).
+5. **Auth Modes:** `"disabled"` throws in `production`. Other modes: `"static"`, `"jwt"` (`claimMapping`, `refreshSecret`, `customClaims`, `afterVerify`, `signAstrakeJwt`, `rotateAstrakeTokens`), `"custom"` (`verify(c)` + `afterVerify`).
+6. **Migrations:** Date-prefixed SQL (`YYYYMMDD_NNN_description.sql`) or `embeddedFiles` via `astrake-server sfe-prep`. Production defaults to `mode: "strict"` and `blockDestructive: true`.
+7. **System Endpoints:** `/health`, `/__astrake/health`, `/__astrake/metrics` (`astrake_*` JSON & Prometheus), `/__astrake/openapi.json`, `/__astrake/docs`, `/__astrake/uploads/:filename`.
 
-## Canonical Config Example
+## Canonical Examples
 
 ```typescript
+// astrake.config.ts
 import { defineAstrakeConfig } from "@astrake/server";
 
 export default defineAstrakeConfig({
   name: "my-app",
   mode: "development",
   api: { base: "/api", version: "v1" },
-  database: {
-    client: "postgresql",
-    url: process.env.PG_URL!,
-    auditHashChain: true,
-    pool: { max: 10, idleTimeout: 30_000 }
-  },
-  auth: {
-    mode: "jwt",
-    secret: process.env.JWT_SECRET!,
-    refreshSecret: process.env.JWT_REFRESH_SECRET,
-    claimMapping: { subject: "sub", roles: "roles", tenantId: "tenant_id", scopes: ["companyId"] }
-  },
+  database: { client: "postgresql", url: process.env.PG_URL!, auditHashChain: true },
+  auth: { mode: "jwt", secret: process.env.JWT_SECRET!, refreshSecret: process.env.JWT_REFRESH_SECRET },
   routes: { dir: "./src/resources" },
   migrations: { dir: "./migrations" },
-  realtime: { enabled: true, heartbeatIntervalMs: 25_000, maxReplayBuffer: 100 },
+  realtime: { enabled: true },
   rateLimit: { enabled: true, max: 100, windowMs: 60_000, store: "memory" }
 });
 ```
 
-## Canonical Resource Example
-
 ```typescript
+// src/resources/todos.ts
 import { defineResource } from "@astrake/server";
 
 export default defineResource({
@@ -88,68 +69,30 @@ export default defineResource({
     title: { type: "string", required: true, searchable: true, sortable: true },
     completed: { type: "boolean", default: false, filterable: true },
     attachment: { type: "file", fileOptions: { accept: ["image/*", ".pdf"], maxSize: "5MB" } },
-    user_id: { type: "string", filterable: true },
     tenant_id: { type: "string", filterable: true }
   },
   audit: { hashChain: true },
-  bulk: { transactional: true },
-  export: { csv: { maxRows: 5000 } },
-  permissions: {
-    roles: ["user", "admin"],
-    scope: { field: "tenant_id" },
-    allowRecord: (auth, record) => record.user_id === auth.subject || auth.roles?.includes("admin") === true
-  }
+  permissions: { roles: ["user", "admin"], scope: { field: "tenant_id" } }
 });
 ```
 
-## Procedural Routes, Governance & OpenAPI Introspection
-
 ```typescript
-import {
-  OpenAPIHono,
-  validate,
-  idempotency,
-  enforceSoD,
-  requireThreshold,
-  getPrincipal,
-  AstrakeHttpError,
-  z,
-  type AstrakeHonoVariables
-} from "@astrake/server";
+// Procedural OpenAPIHono module mounted before Bun.serve(...)
+import { OpenAPIHono, validate, idempotency, getPrincipal, AstrakeHttpError, z, type AstrakeHonoVariables } from "@astrake/server";
 
 const router = new OpenAPIHono<{ Variables: AstrakeHonoVariables }>();
-
-router.post(
-  "/approve",
-  idempotency({ store: "database", required: true }),
-  enforceSoD((c) => c.req.header("x-creator-id")),
-  requireThreshold({
-    getValue: async (c) => Number(c.req.header("x-amount") ?? 0),
-    tiers: [{ maxAmount: 10_000, roles: ["manager"] }, { maxAmount: 100_000, roles: ["admin"] }]
-  }),
-  validate({ json: z.object({ reason: z.string() }) }),
-  async (c) => {
-    const user = getPrincipal(c);
-    const body = c.var.valid?.json as { reason: string };
-    if (body.reason === "invalid") {
-      throw new AstrakeHttpError(400, "BAD_REASON", "Invalid approval reason.");
-    }
-    return c.var.ok({ approvedBy: user.subject, reason: body.reason });
-  }
-);
-
-// Call during startup before dispatching requests (merges into /__astrake/openapi.json):
-// server.mountModule("/approvals", router, {
-//   protected: true,
-//   roles: ["manager", "admin"],
-//   audit: { hashChain: true },
-//   rateLimit: true,
-//   openApiTags: ["approvals"]
-// });
+router.post("/approve", idempotency({ store: "database", required: true }), validate({ json: z.object({ reason: z.string() }) }), async (c) => {
+  const user = getPrincipal(c);
+  const body = c.var.valid?.json as { reason: string };
+  if (body.reason === "invalid") throw new AstrakeHttpError(400, "BAD_REASON", "Invalid approval reason.");
+  return c.var.ok({ approvedBy: user.subject, reason: body.reason });
+});
+// server.mountModule("/approvals", router, { protected: true, roles: ["admin"], rateLimit: true, audit: true, openApiTags: ["approvals"] });
 ```
 
-## Full Specification & Agent Operating Rules
+## Canonical References (100% Source-Verified)
 
-- Complete TypeScript API contracts & runtime behavior: [llms-full.txt](./llms-full.txt)
-- Repository & parent-app coding agent operating guide: [AGENTS.md](./AGENTS.md)
-- Release history & `0.9.x → 1.0.0` migration guide: [CHANGELOG.md](./CHANGELOG.md)
+- Full TypeScript API contracts & method signatures: [`llms-full.txt`](./llms-full.txt)
+- Consumer & contributor agent operating guide: [`AGENTS.md`](./AGENTS.md)
+- Open-source attributions & licenses: [`docs/CREDITS.md`](./docs/CREDITS.md)
+- Release history & `0.9.x → 1.x` migration guide: [`CHANGELOG.md`](./CHANGELOG.md)

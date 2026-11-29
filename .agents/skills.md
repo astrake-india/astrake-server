@@ -18,7 +18,7 @@ Reusable operational workflows for agents working in this repository.
 3. Run `bun run check`, `bun run typecheck`, and `bun run build`.
 4. Create a feature/fix branch (`feat/...` or `fix/...`); never push `db.ts` changes directly to `main` (Rule G4).
 5. Run `bun test --jobs=1`:
-   - With `TEST_PG_URL` configured in `.env`, all tests across all 38 files must pass.
+   - With `TEST_PG_URL` configured in `.env`, all tests across all test files must pass.
    - Without local PostgreSQL, all non-PG tests must pass and only the 4 `pg-*.test.ts` files (6 tests) may fail with connection refused.
 6. Open a PR, wait for green GitHub Actions CI (`ci.yml` with Postgres 16 container), then merge.
 
