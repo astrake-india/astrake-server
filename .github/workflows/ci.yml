@@ -15,9 +15,9 @@ jobs:
       postgres:
         image: postgres:16-alpine
         env:
-          POSTGRES_USER:     lumora_test
-          POSTGRES_PASSWORD: lumora_test
-          POSTGRES_DB:       lumora_test
+          POSTGRES_USER:     astrake_test
+          POSTGRES_PASSWORD: astrake_test
+          POSTGRES_DB:       astrake_test
         ports:
           - 5432:5432
         options: >-
@@ -27,7 +27,7 @@ jobs:
           --health-retries 5
 
     env:
-      TEST_PG_URL: postgres://lumora_test:lumora_test@localhost:5432/lumora_test
+      TEST_PG_URL: postgres://astrake_test:astrake_test@localhost:5432/astrake_test
 
     steps:
       - name: Checkout
@@ -67,7 +67,7 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: lumora-server-dist
+          name: astrake-server-dist
           path: packages/core/dist/
           if-no-files-found: error
           retention-days: 7

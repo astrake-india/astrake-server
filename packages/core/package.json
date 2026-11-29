@@ -1,14 +1,14 @@
 {
-  "name": "@astrake/lumora-server",
-  "version": "0.9.1",
-  "description": "Slim Bun + Hono framework — typed config, file-based resources, auto-generated REST/SSE/WebSocket endpoints, JWT auth, SQLite, and an interactive init wizard.",
+  "name": "@astrake/server",
+  "version": "1.0.0",
+  "description": "Slim Bun + Hono typed API framework — SQLite/MySQL/PostgreSQL, file-based resources, REST/SSE/WebSocket endpoints, JWT/custom auth, cryptographic audit logs, governance & idempotency middlewares, OpenAPI 3.1.0, AI gateway, and CLI scaffolding.",
   "author": "Anuvab Chakraborty (https://github.com/madlybong)",
   "license": "MIT",
   "type": "module",
   "main": "./dist/src/index.js",
   "types": "./dist/src/index.d.ts",
   "bin": {
-    "lumora": "dist/bin/init.js"
+    "astrake-server": "dist/bin/init.js"
   },
   "exports": {
     ".": {
@@ -25,18 +25,21 @@
     "sse",
     "websocket",
     "sqlite",
+    "postgresql",
+    "mysql",
+    "openapi",
+    "jwt",
     "typescript",
-    "lumora",
     "astrake"
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/madlybong/LumoraServer.git",
+    "url": "git+https://github.com/astrake-india/astrake-server.git",
     "directory": "packages/core"
   },
-  "homepage": "https://server.lumora.astrake.com",
+  "homepage": "https://astrake.com/developers/astrake-server/",
   "bugs": {
-    "url": "https://github.com/madlybong/LumoraServer/issues"
+    "url": "https://github.com/astrake-india/astrake-server/issues"
   },
   "funding": {
     "type": "github",

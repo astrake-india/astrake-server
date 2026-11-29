@@ -4,12 +4,55 @@
 
 ---
 
+## [1.0.0] — 2026-11-29
+
+### ⚠ Breaking Changes & `@astrake/lumora-server@0.9.x` → `@astrake/server@1.0.0` Migration Guide
+
+`v1.0.0` completes the permanent migration from `@astrake/lumora-server` (`madlybong/LumoraServer`) to **`@astrake/server`** (`astrake-india/astrake-server`) and removes all legacy `Lumora` naming alongside comprehensive security and multi-database hardening:
+
+1. **Package, Repository & CLI:**
+   - Install `@astrake/server` instead of `@astrake/lumora-server` (`@astrake/lumora-server` is deprecated).
+   - Canonical repository moved to `https://github.com/astrake-india/astrake-server`.
+   - CLI binary is `astrake-server` (`bunx @astrake/server init`, `bunx astrake-server migrate`, `bunx astrake-server sfe-prep`); the `lumora` binary alias has been removed.
+2. **Renamed Exports & Types (`@astrake/server`):**
+   - `initLumora` → `initAstrakeServer`
+   - `defineLumoraConfig` / `loadLumoraConfig` / `resolveLumoraConfig` → `defineAstrakeConfig` / `loadAstrakeConfig` / `resolveAstrakeConfig`
+   - `LumoraDatabase` → `AstrakeDatabase`, `LumoraMigrationEngine` → `AstrakeMigrationEngine`, `LumoraEventEmitter` → `AstrakeEventEmitter`, `LumoraRealtimeHub` → `AstrakeRealtimeHub`, `LumoraLogger` → `AstrakeLogger`
+   - `LumoraHttpError` → `AstrakeHttpError`, `LumoraDuplicateError` → `AstrakeDuplicateError`
+   - `signLumoraJwt` / `rotateLumoraTokens` / `verifyLumoraJwt` → `signAstrakeJwt` / `rotateAstrakeTokens` / `verifyAstrakeJwt`
+   - `scaffoldLumoraProject` → `scaffoldAstrakeProject`, `PostgresRateLimitStore` → `DatabaseRateLimitStore`
+   - All `Lumora*` TypeScript types (`LumoraConfig`, `ResolvedLumoraConfig`, `LumoraAuthConfig`, `LumoraDatabaseConfig`, `LumoraHonoVariables`, `LumoraInstance`, `LumoraPrincipal`, `LumoraAIConfig`, `LumoraEmailConfig`, etc.) → `Astrake*` (`AstrakeConfig`, `AstrakeServerConfig`, etc.).
+3. **Config File, Env Vars & Hono Helpers:**
+   - Default config file: `astrake.config.ts` (instead of `lumora.config.ts`).
+   - Env vars: `ASTRAKE_CONFIG`, `ASTRAKE_STATIC_TOKEN`, `ASTRAKE_JWT_SECRET`.
+   - Removed legacy `c.var.lumoraJson` and `c.var.lumoraError`; use `c.var.ok`, `c.var.list`, `c.var.created`, `c.var.noContent`, and `c.var.fail`.
+4. **System Routes, Metrics & Internal DB Tables:**
+   - `/__lumora/docs` → `/__astrake/docs`
+   - `/__lumora/openapi.json` → `/__astrake/openapi.json`
+   - `/__lumora/uploads` → `/__astrake/uploads`
+   - `/__lumora/health` → `/__astrake/health` (`/health` unchanged)
+   - `/__lumora/metrics` → `/__astrake/metrics` (`astrake_requests_total`, `astrake_errors_total`, `astrake_request_duration_ms_sum`, `astrake_uptime_seconds`, `astrake_http_responses_total`)
+   - Internal tables: `lumora_cron_log` → `_astrake_cron_log`, `lumora_rate_limits` → `_astrake_rate_limits` (run `ALTER TABLE lumora_cron_log RENAME TO _astrake_cron_log;` / `ALTER TABLE lumora_rate_limits RENAME TO _astrake_rate_limits;` if upgrading an existing DB).
+
+### Security & Bug Fixes
+
+- **SSE Auth Hardening (`realtime.ts`, `runtime.ts`):** Implemented `mode: "bearer-header"` in `createSseResponse()`, enforced fail-closed auth and `afterVerify` responses across `jwt`, `static`, and `custom` modes on resource SSE endpoints, enforced `checkPermission()` on SSE/WS routes, honored `options.heartbeatIntervalMs`, and extracted `claims.tenant_id`.
+- **Scope, `immutable`, `allowRecord`, `visibleTo` & Audit Parity (`runtime.ts`):** Enforced `permissions.scope` across `GET /export/csv`, `POST`, `POST /bulk`, `PUT/PATCH /:id`, and `DELETE /:id`; enforced `resource.immutable`, method-specific permissions, `allowRecord`, `writeAudit`, and namespaced `resource:{name}:after*` events on `POST /bulk`; applied `visibleTo` redaction on CSV export.
+- **Upload Security (`upload.ts`):** Added `Content-Security-Policy: sandbox; default-src 'none'`, `X-Content-Type-Options: nosniff`, and `Content-Disposition: attachment` headers to `serveUploadedFile()`, and fixed wildcard `/*` MIME matching (`pattern.slice(0, -1)`).
+- **Constant-Time Auth (`auth.ts`):** Replaced `!==` with `crypto.timingSafeEqual` for JWT signature and static token verification.
+- **Query Executor (`query.ts`):** Fixed non-`eq` filter serialization (`field__op` instead of `field:op`), cleared restrictive `query.filterable`/`sortable` overrides on `augmentedResource`, and replaced N+1 `include` queries with batched `getByIds()`/`listByIds()`.
+- **Scheduler (`scheduler.ts`):** Rethrew final errors from `runWithRetry()` so `task.onError` and failed `_astrake_cron_log` writes execute.
+- **Validation, Pagination & Docs (`middleware.ts`, `utils.ts`, `docs.ts`):** Added Zod v4 `.issues` extraction in `validate()`, `Number.isFinite` guards in `parsePagination()`, and HTML escaping in `renderDocsUi()`.
+- **Three-Client Database Parity (`db.ts`, `ai.ts`, `email.ts`, `rate-limit.ts`, `sqlite-backup.ts`):** Fixed MySQL `AUTO_INCREMENT` in `ensureCronLogTable()` and `VARCHAR(255)` indexing in `ensureResource()`; made `ai.ts`, `email.ts`, and `DatabaseRateLimitStore` work across SQLite, MySQL, and PostgreSQL; moved Gemini API key to `x-goog-api-key` header, respected `baseUrl`, and joined multiple `system` prompts; stripped `file://` / `file:` prefixes in `sqlite-backup.ts`.
+
+---
+
 ## [0.9.1] — 2026-11-11
 
 ### Changed
 
 - Migrated `.github/workflows/release.yml` from static `NPM_TOKEN` authentication to **npm OIDC Trusted Publishing** (`id-token: write`, Node 24, `npm@latest`, and `--provenance` Sigstore build attestations).
-- Added `"directory": "packages/core"` and normalized `"url": "git+https://github.com/madlybong/LumoraServer.git"` in `packages/core/package.json` `repository` metadata for workspace provenance verification.
+- Added `"directory": "packages/core"` and normalized `"url": "git+https://github.com/madlybong/astrake-server.git"` in `packages/core/package.json` `repository` metadata for workspace provenance verification.
 
 ---
 
@@ -746,7 +789,7 @@ _No conventional commits found in this range._
 - fix CI pipeline failures (`489987c`)
 - verify automated release pipeline (`773290b`)
 
-All notable changes to `@astrake/lumora-server` are documented here.
+All notable changes to `@astrake/server` are documented here.
 
 Format: [Keep a Changelog](https://keepachangelog.com/) · Commits: [Conventional Commits](https://www.conventionalcommits.org/)
 
@@ -757,7 +800,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/) · Commits: [Conventiona
 
 ### Added
 
-- Initial release of `@astrake/lumora-server`
+- Initial release of `@astrake/server`
 - `defineLumoraConfig(...)` — typed config definition and validation
 - `defineResource(...)` — schema-first resource DSL
 - `initLumora(configOrPath)` — runtime bootstrap, returns `LumoraInstance`
@@ -767,7 +810,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/) · Commits: [Conventiona
 - Static token and HS256 JWT authentication modes
 - SQLite (`bun:sql`) database adapter; MySQL as optional path
 - Dev-mode OpenAPI 3.1.0 document generation and docs UI
-- Interactive init wizard (`bunx init @astrake/lumora-server`)
+- Interactive init wizard (`bunx init @astrake/server`)
 - Reference starter app using `lumora.config.ts` and `routes/*.ts`
 - `LICENSE` — MIT license (© 2026 Anuvab Chakraborty)
 - `SECURITY.md` — responsible disclosure policy

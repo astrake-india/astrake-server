@@ -1,29 +1,29 @@
-import { initLumora, createModuleContext } from "@astrake/lumora-server";
+import { initAstrakeServer, createModuleContext } from "@astrake/server";
 import customRoutes from "./routes/custom.js";
 
-const configPath = process.env.LUMORA_CONFIG ?? "./apps/starter/lumora.config.ts";
-const lumora = await initLumora(configPath);
-const _ctx = createModuleContext(lumora);
+const configPath = process.env.ASTRAKE_CONFIG ?? "./apps/starter/astrake.config.ts";
+const server = await initAstrakeServer(configPath);
+const _ctx = createModuleContext(server);
 
-console.log(`[lumora] API prefix: ${lumora.apiPrefix}`);
-lumora.mountModule("/custom", customRoutes, {
+console.log(`[astrake] API prefix: ${server.apiPrefix}`);
+server.mountModule("/custom", customRoutes, {
   rateLimit: true,
   audit: { hashChain: true },
   openApiTags: ["custom"]
 });
 
-const server = Bun.serve({
-  port: lumora.config.server.port,
-  fetch: lumora.fetch,
-  websocket: lumora.websocket,
+const bunServer = Bun.serve({
+  port: server.config.server.port,
+  fetch: server.fetch,
+  websocket: server.websocket,
 });
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, async () => {
-    server.stop(true);
-    await lumora.stop();
+    bunServer.stop(true);
+    await server.stop();
     process.exit(0);
   });
 }
 
-console.log(`[lumora] Todo app running on :${server.port} (${lumora.config.name})`);
+console.log(`[astrake] Todo app running on :${bunServer.port} (${server.config.name})`);

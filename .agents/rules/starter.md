@@ -1,19 +1,18 @@
-# Lumora Server - Reference App Rule Catalog
+# `@astrake/server` — Reference App Rule Catalog
 
-This catalog defines rules for modifying the starter reference application under `apps/starter`.
+Rules for modifying the starter reference application under `apps/starter` (`@astrake-server/starter`).
 
-## Reference Design Hard Rules
+## Reference App Hard Rules
 
-| ID | Rule | Violation |
+| ID | Rule | Requirement |
 |---|---|---|
-| R1 | **Demonstrate-Only Scope** | Do NOT write heavy business logic, payment integrations, or proprietary custom security flows inside `apps/starter`. It is a framework demo tool only. |
-| R2 | **Git Ignored DB Safety** | SQLite database files (e.g. `dev.db`, `lumora.db`, `*.db-wal`, `*.db-shm`) and local credential logs must never be committed. |
-| R3 | **Framework Sourced** | Use `@astrake/lumora-server` directly as the engine. Do not build custom routes that bypass Hono middleware or duplicate CRUD functionality. |
+| R1 | **Demonstrate-Only Scope** | Keep `apps/starter` concise and focused on demonstrating `@astrake/server` capabilities (config, resources, procedural `OpenAPIHono` routes, migrations, tests). Do not add proprietary business logic or heavy external integrations. |
+| R2 | **Git-Ignored DB Safety** | Never commit SQLite database files or WAL sidecars (`*.db`, `*.db-wal`, `*.db-shm`, `*.sqlite*`) or `.env` secrets. |
+| R3 | **Framework-Sourced** | Import primitives from `@astrake/server` (`workspace:*`). Do not duplicate built-in CRUD or auth middleware. |
 
-## 'defineResource()' Required Block Checklist
+## Starter Layout & Resource Checklist
 
-Every mock resource file under `apps/starter/routes/` must declare:
-- `auth`: `{ mode: "protected" }` (or `disabled` explicitly in developer settings)
-- `audit`: `true` (if tracking mutations)
-- `fields`: `{ ... }`
-- `permissions`: `{ roles: { ... } }`
+- Config files live at `apps/starter/astrake.config.ts`, `apps/starter/astrake.mysql.config.ts`, and `apps/starter/astrake.pg.config.ts`.
+- Declarative resources live under `apps/starter/src/resources/` (`todos.ts`, `tags.ts`, `todo_tags.ts`).
+- Custom procedural routes live under `apps/starter/src/routes/` (`custom.ts`).
+- Resource definitions declare top-level `fields: { ... }` (with `fileOptions` for `file` / `file[]`) and optional `computed`, `relations`, `audit`, `bulk`, `export`, `auth: { mode }`, `permissions: { roles?: string[], allow?, allowRecord?, scope? }`, and `rateLimit`.

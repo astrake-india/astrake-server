@@ -1,22 +1,20 @@
-# Lumora Server - Core Package Rule Catalog
+# `@astrake/server` — Core Package Rule Catalog
 
-This catalog defines the strict coding rules and architecture requirements for developers working inside `packages/core`.
+Strict coding rules and architecture requirements for `packages/core`.
 
-## Global Hard Rules (Non-Negotiable)
+## Core Hard Rules (Non-Negotiable)
 
-| ID | Rule | Violation |
+| ID | Rule | Requirement |
 |---|---|---|
-| C1 | **Types-First Principle** | Any changes to public-facing API capabilities or configurations MUST define or update their respective TypeScript definitions in `packages/core/src/types.ts` first. |
-| C2 | **Public API Freeze** | The public API exported from `src/index.ts` is strictly frozen to `defineLumoraConfig`, `defineResource`, and `initLumora`. Do NOT export internal routers, query utilities, or helper classes. |
-| C3 | **No Heavy Abstractions** | Avoid speculative wrappers or ORMs. Databases are supported directly via SQLite (`bun:sql` and `bun:postgres`) and MySQL. Do not add complex dynamic query generator patterns. The three-client branching pattern inside `db.ts` is the correct, approved extension model. |
-| C5 | **DB Dialect Seam** | PostgreSQL is the third supported client alongside SQLite and MySQL. All dialect-specific SQL MUST be contained inside `db.ts`. |
-| C4 | **No Queue Subsystems** | Do NOT add background workers, jobs, cron schedules, or event loop blocking queues. Keep the framework in-process and lightweight. |
-| C6 | **Typecheck After Every Meaningful Change** | Run `bun run check` after every meaningful code change before staging files. A commit that introduces a TypeScript error is never acceptable. Fix `bun run check` before proceeding with any other step. |
+| C1 | **Types-First Principle** | Any change to public API capabilities or configuration options MUST define or update TypeScript types in `packages/core/src/types.ts` first. |
+| C2 | **Focused Public Surface** | Export curated `Astrake*` runtime primitives, governance/validation/idempotency middlewares, auth helpers, and `@hono/zod-openapi` re-exports from `packages/core/src/index.ts`. Do not leak internal docs/UI helpers or speculative abstractions. |
+| C3 | **No Heavy ORM or DI Abstractions** | Keep the runtime slim. Databases are queried via native `import { SQL } from "bun"` across SQLite, MySQL, and PostgreSQL without third-party ORMs or query builders. |
+| C4 | **In-Process Scheduling Only** | Background scheduling uses the thin `Bun.cron` wrapper in `packages/core/src/scheduler.ts`. Do not add external worker pools, Redis queues, or heavy job-runner dependencies. |
+| C5 | **DB Dialect Seam** | All dialect-specific SQL (DDL types, identifier quoting, connection setup, pragmas, audit tables) belongs in `packages/core/src/db.ts`. |
+| C6 | **Typecheck After Meaningful Changes** | Run `bun run check` and `bun run typecheck` after every meaningful edit. Never use `as any` to bypass type errors. |
 
-## Core Implementation Block Checklist
+## Core Implementation Checklist
 
-When writing or modifying framework components, ensure the following is respected:
-
-- [ ] **Auth Enforcement**: In production configurations, authentication is mandatory. Ensure `resolveLumoraConfig` rejects non-test/non-dev runs that attempt to disable auth.
-- [ ] **Event Semantic Safety**: When database transaction routes execute, corresponding transaction event hooks (`db:transaction:before/after/rollback`) and resource lifecycle hooks (`resource:create/update/delete`) MUST be emitted cleanly.
-- [ ] **Bun Native Tools**: Rely strictly on Bun standard libraries (`bun:sql`, `Bun.password`, native testing). Do not pull external heavy npm packages.
+- [ ] **Auth Enforcement:** Production mode rejects `auth.mode: "disabled"` in `resolveAstrakeConfig()`.
+- [ ] **Event & Audit Integrity:** CRUD mutations emit `db:transaction:*` and `resource:*` lifecycle events cleanly and preserve SHA-256 hash-chain semantics when `hashChain` is enabled.
+- [ ] **Bun-Native First:** Prefer native Bun APIs (`bun` `SQL`, `Bun.cron`, `Bun.write`, `Bun.file`, `Bun.CryptoHasher`, Web Crypto) verified against `node_modules/bun-types/*.d.ts`.

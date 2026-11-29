@@ -1,84 +1,55 @@
-# Project Overview — `@astrake/lumora-server`
+# Project Overview — `@astrake/server`
 
-## What Lumora Server is
+## What `@astrake/server` Is
 
-Lumora is a slim Bun + Hono framework for parent applications that want:
+`@astrake/server` is a slim, hardened **Bun + Hono** backend framework for applications that want:
 
-- typed `lumora.config.ts`
-- file-based resource definitions in `routes/*.ts`
-- generated CRUD REST endpoints
-- generated SSE and WebSocket endpoints
-- server-side lifecycle and DB transaction events
-- automatic dev-mode OpenAPI and docs UI
+- Typed configuration in `astrake.config.ts` (`defineAstrakeConfig`)
+- Schema-first resource definitions (`defineResource`)
+- Auto-generated REST CRUD, bulk operations, CSV export, and sandboxed multipart file upload endpoints
+- Opt-in SSE and WebSocket realtime streams with auth enforcement, tenant isolation, heartbeats, and `Last-Event-ID` replay
+- Composable procedural routers (`OpenAPIHono` + `mountModule`) with validation, idempotency, and governance middlewares
+- Built-in SQLite, MySQL, and PostgreSQL support via native `import { SQL } from "bun"`
+- Mode-aware plain-SQL migrations and Single File Executable (`sfe-prep`) bundling
+- Automatic OpenAPI 3.1.0 spec generation and dev-mode docs UI
 
-The framework is intentionally smaller than the earlier scaffold. It no longer centers on plugins, workers, or a broad multi-package platform story.
+The framework is intentionally compact and avoids plugin sprawl, heavy DI containers, third-party ORMs, or external worker queues.
 
-## Product direction
+## Developer Workflow
 
-Lumora is aiming for a clean developer experience:
+1. Install or scaffold: `bunx @astrake/server init` (or `bun add @astrake/server`)
+2. Configure `astrake.config.ts` (API prefix, database client, auth mode, resources path, migrations, optional realtime/rateLimit/schedule/ai/email)
+3. Declare resource schemas under `src/resources/*.ts` (or `routes/*.ts`)
+4. Mount optional custom `OpenAPIHono` modules with `mountModule()` in `src/index.ts`
+5. Serve `fetch` and `websocket` with `Bun.serve(...)`
 
-1. run `bunx init @astrake/lumora-server`
-2. answer setup questions
-3. get `lumora.config.ts`, starter route files, and a working Bun app
-4. add resource files and let Lumora generate API surfaces
+## Repository Layout
 
-## Current repo shape
+- `packages/core` — Published `@astrake/server` framework package and `astrake-server` CLI
+- `apps/starter` — Reference Bun application (`@astrake-server/starter`) demonstrating SQLite/MySQL/PG configs, resources, custom `OpenAPIHono` routes, migrations, and runtime tests
+- `tools/` — Workspace check, build, validation, version sync, and changelog scripts
 
-- `packages/core`
-  The published framework package `@astrake/lumora-server`
-- `apps/starter`
-  The reference Bun application
-- `tools`
-  Build and typecheck helpers
+## Capabilities Exposed Today (`v1.0.0`)
 
-There are no other active framework packages in the repo anymore.
+- **Core Primitives:** `defineAstrakeConfig`, `defineResource`, `initAstrakeServer`, `AstrakeHttpError`, `AstrakeDatabase`, plus `OpenAPIHono`, `createRoute`, `z`
+- **CRUD & Query Engine:** Pagination (`page`, `pageSize`, `totalPages`, `hasNextPage`, `nextCursor`), 12 filter operators (`eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `in`, `nin`, `like`, `ilike`, `isnull`, `notnull`), `?since=` delta sync, `?search=`, `?sort=`, `?include=` batched relations, `computed` virtual fields, `readOnly` / `immutable` resources, `excludeFields` / `hidden` SQL projection, and role-based `visibleTo` redaction (including CSV export)
+- **Auth & Security:** `disabled` (dev/test only), `static`, `jwt` (HS256, `claimMapping`, `refreshSecret`, `customClaims`, `afterVerify`, `signAstrakeJwt`, `rotateAstrakeTokens`), and `custom` (`verify(c)` + `afterVerify`); constant-time token/signature verification; `permissions.roles`, `allow`, `allowRecord`, and `scope` enforced across CRUD, bulk, export, and realtime endpoints
+- **Audit & Compliance:** `_audit_logs` with monotonic UUIDv7 IDs, optional SHA-256 hash chaining (`auditHashChain`, `verifyAuditChain()`), plus `enforceSoD`, `requireThreshold`, `requireTimeWindow`, `requirePolicy`, and `idempotency` middlewares
+- **Database & Migrations:** Unified `bun` `SQL` across SQLite (WAL, `busy_timeout`, `foreign_keys`, `VACUUM INTO` auto-backup + restore on failure), MySQL, and PostgreSQL (`pool`, `schema`, `ssl`); mode-aware plain-SQL migrations with SHA-256 verification and `blockDestructive`
+- **Operations:** Opt-in `realtime` (`events`, `ws`, `publishToTenant`, `createTenantSseResponse`), `Bun.cron` scheduler (`_astrake_cron_log`), `/health`, `/__astrake/health`, `/__astrake/metrics` (JSON & Prometheus `astrake_*`), and graceful `stop()` / `shutdown()`
 
-## What the framework exposes today
+## What `apps/starter` Proves
 
-- `defineLumoraConfig(...)`
-- `defineResource(...)`
-- `initLumora(configOrPath)`
-- generated CRUD for DB-backed resources with relational joins
-- SSE and WebSocket endpoints per resource
-- typed event emitter for lifecycle, CRUD, DB transaction, and realtime message events
-- static token and JWT auth modes, with scope/role-based field level redacting (`visibleTo`)
-- `readOnly` and `immutable` flags on resources
-- SQL projection configurations (`excludeFields`)
-- built-in multi-tenancy configurations (`tenantIdField`)
-- rate-limiting out of the box (`memory` and `Postgres` stores)
-- declarative scheduling system with `lumora_cron_log`
-- dev-mode OpenAPI JSON and simple docs UI
-- robust API rate limiting and audit logs
-- advanced filtering operators (gt, lt, in, like)
-- paginated metadata (totalPages, hasNextPage)
-- file-based SQL migration engine with strict forward-only verification and auto-apply modes
-- SFE binary migration embedding (`sfe-prep`)
-- SQLite automatic migration backup
-- Production-safe destructive migration blocking
-- Custom JWT claims, `claimMapping`, dual-token rotation (`signLumoraJwt`, `rotateLumoraTokens`), `auth.mode: "custom"`, and `afterVerify` hooks
-- Enterprise SQLite pragmas (`WAL`, `busy_timeout = 5000`, `synchronous = NORMAL`, `foreign_keys = ON`) and atomic `VACUUM INTO` auto-backup + restore on failure
-- Tamper-evident SHA-256 hash-chained audit logs (`auditHashChain`, `database.verifyAuditChain()`)
-- Tenant-isolated realtime channels (`publishToTenant`, `createTenantSseResponse`), SSE keep-alive heartbeats, and `Last-Event-ID` ring-buffer replay
-- Sub-router OpenAPI 3.1.0 introspection (`OpenAPIHono`, `createRoute`, `z`, and Hono `router.routes` merging on `mountModule`)
-- Composable governance & idempotency middlewares (`enforceSoD`, `requireThreshold`, `requireTimeWindow`, `requirePolicy`, `idempotency`) and `?since=` delta sync queries
-- Deep readiness probes (`/__lumora/health`), Prometheus/JSON metrics (`/__lumora/metrics`), and graceful drain (`lumora.stop()`)
-- interactive init wizard
+The starter app demonstrates the canonical consumer pattern:
 
-## What the starter app proves
+- The app owns `astrake.config.ts` (plus `astrake.mysql.config.ts` and `astrake.pg.config.ts` examples)
+- Declarative resources live in `apps/starter/src/resources/`
+- Imperative `OpenAPIHono` endpoints live in `apps/starter/src/routes/custom.ts` and mount via `server.mountModule()`
+- `Bun.serve` serves `fetch` and `websocket` and invokes `server.stop()` on `SIGINT`/`SIGTERM`
 
-The starter app demonstrates the intended parent-app usage model:
+## Current Limitations
 
-- the app owns `lumora.config.ts`
-- the app defines resources in `routes/*.ts`
-- the app calls `initLumora(...)`
-- Bun serves the returned `fetch` and `websocket` handlers
-
-If a feature cannot be explained through that model, it likely does not fit the current framework direction yet.
-
-## Current limitations
-
-- the CRUD engine is intentionally simple and schema-first
-- first-class DB support includes SQLite, MySQL, and PostgreSQL paths
-- docs UI is intentionally lightweight
-- Administrator UI is not implemented yet
-- the init wizard is functional but still early compared to a polished published DX
+- Schema-first CRUD engine rather than a full relational ORM
+- Docs UI (`/__astrake/docs`) is intentionally minimal
+- No built-in visual Admin UI yet (`admin` config block is reserved)
+- Init wizard is interactive and lightweight

@@ -1,38 +1,38 @@
 import { access } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import type { LumoraAuthConfig, LumoraConfig, ResolvedLumoraConfig } from "./types";
+import type { AstrakeAuthConfig, AstrakeConfig, ResolvedAstrakeConfig } from "./types";
 
 /**
- * Defines and types a Lumora configuration object.
- * 
+ * Defines and types an `@astrake/server` configuration object.
+ *
  * @example
  * ```typescript
- * import { defineLumoraConfig } from "@astrake/lumora-server";
- * 
- * export default defineLumoraConfig({
+ * import { defineAstrakeConfig } from "@astrake/server";
+ *
+ * export default defineAstrakeConfig({
  *   name: "my-app",
  *   mode: "development",
  *   api: { base: "/api", version: "v1" },
  *   database: { client: "postgresql", url: process.env.PG_URL! },
  *   auth: { mode: "jwt", secret: process.env.JWT_SECRET! },
- *   routes: { dir: "./routes" }
+ *   routes: { dir: "./src/resources" }
  * });
  * ```
  */
-export function defineLumoraConfig<TConfig extends LumoraConfig>(config: TConfig): TConfig {
+export function defineAstrakeConfig<TConfig extends AstrakeConfig>(config: TConfig): TConfig {
   return config;
 }
 
-export async function loadLumoraConfig(
-  configOrPath: LumoraConfig | string,
+export async function loadAstrakeConfig(
+  configOrPath: AstrakeConfig | string,
   cwd = process.cwd()
-): Promise<ResolvedLumoraConfig> {
+): Promise<ResolvedAstrakeConfig> {
   const loaded = typeof configOrPath === "string" ? await importConfigFile(configOrPath, cwd) : configOrPath;
-  return resolveLumoraConfig(loaded, typeof configOrPath === "string" ? path.dirname(path.resolve(cwd, configOrPath)) : cwd);
+  return resolveAstrakeConfig(loaded, typeof configOrPath === "string" ? path.dirname(path.resolve(cwd, configOrPath)) : cwd);
 }
 
-async function importConfigFile(configPath: string, cwd: string): Promise<LumoraConfig> {
+async function importConfigFile(configPath: string, cwd: string): Promise<AstrakeConfig> {
   const absolute = path.resolve(cwd, configPath);
   await access(absolute);
   const mod = await import(pathToFileURL(absolute).href);
@@ -40,10 +40,10 @@ async function importConfigFile(configPath: string, cwd: string): Promise<Lumora
   if (!config) {
     throw new Error(`Missing default export from ${absolute}`);
   }
-  return config satisfies LumoraConfig;
+  return config satisfies AstrakeConfig;
 }
 
-export function resolveLumoraConfig(config: LumoraConfig, rootDir: string): ResolvedLumoraConfig {
+export function resolveAstrakeConfig(config: AstrakeConfig, rootDir: string): ResolvedAstrakeConfig {
   validateAuth(config.mode, config.auth);
 
   const migrationMode = config.migrations?.mode ?? (
@@ -64,8 +64,8 @@ export function resolveLumoraConfig(config: LumoraConfig, rootDir: string): Reso
     },
     docs: {
       enabled: config.docs?.enabled ?? config.mode !== "production",
-      path: config.docs?.path ?? "/__lumora/docs",
-      openApiPath: config.docs?.openApiPath ?? "/__lumora/openapi.json"
+      path: config.docs?.path ?? "/__astrake/docs",
+      openApiPath: config.docs?.openApiPath ?? "/__astrake/openapi.json"
     },
     realtime: {
       enabled: config.realtime?.enabled ?? false,
@@ -118,9 +118,9 @@ export function resolveLumoraConfig(config: LumoraConfig, rootDir: string): Reso
   };
 }
 
-export function validateAuth(mode: LumoraConfig["mode"], auth: LumoraAuthConfig): void {
+export function validateAuth(mode: AstrakeConfig["mode"], auth: AstrakeAuthConfig): void {
   if (mode === "production" && auth.mode === "disabled") {
-    throw new Error("Production mode requires Lumora auth to be configured.");
+    throw new Error("Production mode requires Astrake auth to be configured.");
   }
 
   if (auth.mode === "static" && !auth.token) {

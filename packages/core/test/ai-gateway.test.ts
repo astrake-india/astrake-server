@@ -1,6 +1,6 @@
 import { describe, expect, test, beforeAll, afterAll } from "bun:test";
 import { createAIService } from "../src/ai";
-import type { LumoraAIConfig } from "../src/ai";
+import type { AstrakeAIConfig } from "../src/ai";
 
 // ---------------------------------------------------------------------------
 // Mock fetch globally to avoid real network calls
@@ -56,7 +56,7 @@ describe("AI Gateway (LS-10)", () => {
   test("complete() calls Gemini provider", async () => {
     mockProvider("Hello from Gemini");
 
-    const cfg: LumoraAIConfig = {
+    const cfg: AstrakeAIConfig = {
       source: "static",
       provider: "gemini",
       apiKey: "test-key",
@@ -70,7 +70,7 @@ describe("AI Gateway (LS-10)", () => {
   test("complete() calls OpenAI provider", async () => {
     mockProvider("Hello from OpenAI");
 
-    const cfg: LumoraAIConfig = {
+    const cfg: AstrakeAIConfig = {
       source: "static",
       provider: "openai",
       apiKey: "sk-test",
@@ -84,7 +84,7 @@ describe("AI Gateway (LS-10)", () => {
   test("complete() calls Anthropic/Claude provider", async () => {
     mockProvider("Hello from Claude");
 
-    const cfg: LumoraAIConfig = {
+    const cfg: AstrakeAIConfig = {
       source: "static",
       provider: "anthropic",
       apiKey: "sk-ant-test",
@@ -98,7 +98,7 @@ describe("AI Gateway (LS-10)", () => {
   test("chat() sends multi-turn messages", async () => {
     mockProvider("The capital is Paris");
 
-    const cfg: LumoraAIConfig = {
+    const cfg: AstrakeAIConfig = {
       source: "static",
       provider: "openai",
       apiKey: "sk-test"
@@ -116,7 +116,7 @@ describe("AI Gateway (LS-10)", () => {
   test("chat() with provider override dispatches to different provider", async () => {
     mockProvider("Claude says hi");
 
-    const cfg: LumoraAIConfig = {
+    const cfg: AstrakeAIConfig = {
       source: "static",
       provider: "openai",
       apiKey: "sk-test"
@@ -131,7 +131,7 @@ describe("AI Gateway (LS-10)", () => {
   });
 
   test("getUsage() returns zeroes without DB", async () => {
-    const cfg: LumoraAIConfig = { source: "static", provider: "gemini", apiKey: "k" };
+    const cfg: AstrakeAIConfig = { source: "static", provider: "gemini", apiKey: "k" };
     const ai = createAIService(cfg);
     const usage = await ai.getUsage();
     expect(usage.requests).toBe(0);
@@ -142,7 +142,7 @@ describe("AI Gateway (LS-10)", () => {
     // Input: 1M tokens at $5 = $5; Output: 1M at $15 = $15
     // Test with 1000 input + 500 output
     mockProvider("Test", 1000, 500);
-    const cfg: LumoraAIConfig = { source: "static", provider: "openai", apiKey: "k", model: "gpt-4o" };
+    const cfg: AstrakeAIConfig = { source: "static", provider: "openai", apiKey: "k", model: "gpt-4o" };
     const ai = createAIService(cfg);
     const result = await ai.complete("test");
     expect(typeof result).toBe("string");
@@ -151,7 +151,7 @@ describe("AI Gateway (LS-10)", () => {
 
   test("cost calculation: config override beats pricing table", async () => {
     mockProvider("Test", 100, 50);
-    const cfg: LumoraAIConfig = {
+    const cfg: AstrakeAIConfig = {
       source: "static",
       provider: "openai",
       apiKey: "k",
@@ -166,7 +166,7 @@ describe("AI Gateway (LS-10)", () => {
 
   test("test() returns ok:true on successful mock", async () => {
     mockProvider("OK");
-    const cfg: LumoraAIConfig = { source: "static", provider: "gemini", apiKey: "k" };
+    const cfg: AstrakeAIConfig = { source: "static", provider: "gemini", apiKey: "k" };
     const ai = createAIService(cfg);
     const result = await ai.test();
     expect(result.ok).toBe(true);
@@ -174,7 +174,7 @@ describe("AI Gateway (LS-10)", () => {
 
   test("test() returns ok:false on provider error", async () => {
     fetchOverride = async () => new Response("Internal Server Error", { status: 500 });
-    const cfg: LumoraAIConfig = { source: "static", provider: "openai", apiKey: "k" };
+    const cfg: AstrakeAIConfig = { source: "static", provider: "openai", apiKey: "k" };
     const ai = createAIService(cfg);
     const result = await ai.test();
     expect(result.ok).toBe(false);

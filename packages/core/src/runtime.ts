@@ -4,47 +4,47 @@ import { pathToFileURL } from "node:url";
 import { Hono, type Context } from "hono";
 import { createBunWebSocket } from "hono/bun";
 import { buildOpenApiDocument, renderDocsUi } from "./docs";
-import { LumoraEventEmitter } from "./events";
+import { AstrakeEventEmitter } from "./events";
 import { resolveAuthFromContext } from "./auth";
-import { loadLumoraConfig } from "./config";
-import { LumoraDatabase } from "./db";
-import { LumoraRealtimeHub } from "./realtime";
+import { loadAstrakeConfig } from "./config";
+import { AstrakeDatabase } from "./db";
+import { AstrakeRealtimeHub } from "./realtime";
 import { normalizeResourcePath } from "./resource";
 import { createEmailService } from "./email";
 import { createAIService } from "./ai";
-import { LumoraLogger } from "./logger";
+import { AstrakeLogger } from "./logger";
 import { handleFileUpload, hasFileFields, serveUploadedFile } from "./upload";
 import { exportToCsv, getCsvFilename } from "./export";
-import { rateLimit, MemoryRateLimitStore, PostgresRateLimitStore } from "./rate-limit";
+import { rateLimit, MemoryRateLimitStore, DatabaseRateLimitStore } from "./rate-limit";
 import { startScheduler } from "./scheduler";
 import { createQueryExecutor } from "./query";
-import { LumoraMigrationEngine } from "./migrations";
-import { LumoraDuplicateError } from "./types";
-import { LumoraHttpError } from "./errors";
+import { AstrakeMigrationEngine } from "./migrations";
+import { AstrakeDuplicateError } from "./types";
+import { AstrakeHttpError } from "./errors";
 import { parsePagination } from "./utils";
 
 import type {
   DefineResourceResult,
-  LumoraConfig,
-  LumoraEventMap,
-  LumoraInstance,
+  AstrakeConfig,
+  AstrakeEventMap,
+  AstrakeInstance,
   RequestAudit,
   ResourceEventPayload,
-  ResolvedLumoraConfig,
+  ResolvedAstrakeConfig,
   ResourceMethod,
-  LumoraAuthResult,
+  AstrakeAuthResult,
   ResourceExportCsvOptions,
   AuditLogOpts,
-  LumoraModuleContext,
+  AstrakeModuleContext,
   SseAuthOptions,
-  LumoraHonoVariables
+  AstrakeHonoVariables
 } from "./types";
 
-interface AppVariables extends LumoraHonoVariables {
+interface AppVariables extends AstrakeHonoVariables {
   jwtPayload?: unknown;
 }
 
-function apiPrefix(config: ResolvedLumoraConfig): string {
+function apiPrefix(config: ResolvedAstrakeConfig): string {
   return `/${normalizeResourcePath(config.api.base)}/${normalizeResourcePath(config.api.version)}`.replace(/\/+/g, "/");
 }
 
@@ -64,7 +64,6 @@ function validatePayload(
 
   for (const [name, field] of Object.entries(resource.fields)) {
     if (field.readOnly) continue;
-    // Skip file fields — they are handled separately by handleFileUpload
     if (field.type === "file" || field.type === "file[]") continue;
     const value = input[name] ?? field.default;
     if (mode === "create" && field.required && (value === undefined || value === null || value === "")) {
@@ -86,12 +85,23 @@ function errorResponse(message: string, status: number, requestId?: string): Res
   );
 }
 
-// LS-1: Resolve computed/virtual fields for a single record (read-only, never stored)
+function getScopeOption(
+  resource: DefineResourceResult,
+  auth: AstrakeAuthResult | undefined
+): { field: string; value: unknown } | undefined {
+  const scopeDef = resource.permissions?.scope;
+  const scopeVal = scopeDef && auth?.scope?.[scopeDef.field];
+  if (scopeDef && scopeVal !== undefined) {
+    return { field: scopeDef.field, value: scopeVal };
+  }
+  return undefined;
+}
+
 async function resolveComputed(
   record: Record<string, unknown>,
   resource: DefineResourceResult,
-  auth: LumoraAuthResult | undefined,
-  database: LumoraDatabase
+  auth: AstrakeAuthResult | undefined,
+  database: AstrakeDatabase
 ): Promise<Record<string, unknown>> {
   if (!resource.computed || Object.keys(resource.computed).length === 0) return record;
   const entries = await Promise.all(
@@ -103,20 +113,19 @@ async function resolveComputed(
   return { ...record, ...Object.fromEntries(entries) };
 }
 
-// LS-2: Resolve relational includes for a single record
 async function resolveIncludes(
   record: Record<string, unknown>,
   resource: DefineResourceResult,
   includes: string[],
   allResources: DefineResourceResult[],
-  database: LumoraDatabase
+  database: AstrakeDatabase
 ): Promise<Record<string, unknown>> {
   if (!resource.relations || includes.length === 0) return record;
   const resolved: Record<string, unknown> = { ...record };
 
   for (const includeName of includes) {
     const relation = resource.relations[includeName];
-    if (!relation) continue; // Silently ignore unknown include names
+    if (!relation) continue;
 
     const relatedResource = allResources.find((r) => r.resource === relation.resource);
     if (!relatedResource) continue;
@@ -134,7 +143,6 @@ async function resolveIncludes(
         resolved[includeName] = await database.getByField(relatedResource, matchField, fkValue);
       }
     } else if (relation.type === "hasMany") {
-      // foreignKey is the field on the RELATED resource pointing back to this record's id
       resolved[includeName] = await database.listByField(relatedResource, relation.foreignKey, record.id);
     }
   }
@@ -144,13 +152,13 @@ async function resolveIncludes(
 
 async function resolveIncludesBatch(
   records: Record<string, unknown>[],
-  resource: import("./types").DefineResourceResult,
+  resource: DefineResourceResult,
   includes: string[],
-  allResources: import("./types").DefineResourceResult[],
-  database: import("./db").LumoraDatabase
+  allResources: DefineResourceResult[],
+  database: AstrakeDatabase
 ): Promise<Record<string, unknown>[]> {
   if (!resource.relations || includes.length === 0) return records;
-  const result = records.map(r => ({ ...r })); // shallow clone each record
+  const result = records.map(r => ({ ...r }));
 
   for (const includeName of includes) {
     const relation = resource.relations[includeName];
@@ -219,7 +227,7 @@ async function walkRoutes(dir: string): Promise<string[]> {
   return files;
 }
 
-async function loadResources(config: ResolvedLumoraConfig): Promise<DefineResourceResult[]> {
+async function loadResources(config: ResolvedAstrakeConfig): Promise<DefineResourceResult[]> {
   if (!config.routes) return [];
   const routeDir = path.resolve(config.rootDir, config.routes.dir);
   const files = await walkRoutes(routeDir);
@@ -254,8 +262,8 @@ function matchesPathPattern(pathname: string, pattern: string): boolean {
 }
 
 function extractTenantIdFromAuth(
-  config: ResolvedLumoraConfig,
-  authResult: LumoraAuthResult | undefined
+  config: ResolvedAstrakeConfig,
+  authResult: AstrakeAuthResult | undefined
 ): string | undefined {
   if (!authResult) return undefined;
   const mappedKey = config.auth.mode === "jwt" ? config.auth.claimMapping?.tenantId : undefined;
@@ -270,11 +278,11 @@ function extractTenantIdFromAuth(
 }
 
 async function authorize(
-  config: ResolvedLumoraConfig,
+  config: ResolvedAstrakeConfig,
   resource: DefineResourceResult,
   c: Context<{ Variables: AppVariables }>,
   tokenOverride?: string,
-  database?: LumoraDatabase
+  database?: AstrakeDatabase
 ) {
   const mode = resource.auth?.mode ?? "inherit";
   if (mode === "public") {
@@ -284,7 +292,6 @@ async function authorize(
     return undefined;
   }
   const authResult = await resolveAuthFromContext(c as unknown as Context, config.auth, tokenOverride);
-  // LP-04 & RFC-01: call afterVerify hook if configured (supports both jwt and custom modes)
   if (authResult && (config.auth.mode === "jwt" || config.auth.mode === "custom") && config.auth.afterVerify) {
     const hookResult = await config.auth.afterVerify(authResult, c as unknown as Context);
     if (hookResult instanceof Response) return hookResult;
@@ -312,28 +319,15 @@ async function authorize(
   return authResult;
 }
 
-async function authorizeOrRespond(
-  config: ResolvedLumoraConfig,
-  resource: DefineResourceResult,
-  c: Context<{ Variables: AppVariables }>
-) {
-  try {
-    return await authorize(config, resource, c);
-  } catch (error) {
-    return c.json({ ok: false, error: String(error) }, 401);
-  }
-}
-
 async function checkPermission(
   resource: DefineResourceResult,
   method: ResourceMethod,
-  auth: LumoraAuthResult | undefined,
-  id?: string
+  auth: AstrakeAuthResult | undefined,
+  _id?: string
 ): Promise<Response | undefined> {
   const perms = resource.permissions;
   if (!perms) return undefined;
 
-  // Role-based check: user must have at least one matching role (super-admin always passes)
   if (perms.roles && perms.roles.length > 0) {
     const userRoles = auth?.roles ?? (auth?.claims?.roles as string[] | undefined) ?? [];
     if (
@@ -347,9 +341,8 @@ async function checkPermission(
     }
   }
 
-  // Custom allow() guard (full control)
   if (perms.allow) {
-    const allowed = await perms.allow(auth as LumoraAuthResult, method);
+    const allowed = await perms.allow(auth as AstrakeAuthResult, method);
     if (!allowed) {
       return new Response(
         JSON.stringify({ ok: false, error: "Forbidden" }),
@@ -361,13 +354,12 @@ async function checkPermission(
   return undefined;
 }
 
-
 async function writeAudit(
-  config: ResolvedLumoraConfig,
-  database: LumoraDatabase,
+  config: ResolvedAstrakeConfig,
+  database: AstrakeDatabase,
   resource: DefineResourceResult,
   action: "create" | "update" | "delete",
-  auth: LumoraAuthResult | undefined,
+  auth: AstrakeAuthResult | undefined,
   audit: RequestAudit,
   oldValue: Record<string, unknown>,
   newValue: Record<string, unknown>,
@@ -399,31 +391,31 @@ async function writeAudit(
 }
 
 /**
- * Initializes the Lumora server instance.
- * 
+ * Initializes an `@astrake/server` runtime instance.
+ *
  * @example
  * ```typescript
- * import { initLumora } from "@astrake/lumora-server";
- * 
- * const lumora = await initLumora("./lumora.config.ts");
+ * import { initAstrakeServer } from "@astrake/server";
+ *
+ * const server = await initAstrakeServer("./astrake.config.ts");
  * export default {
- *   port: 3000,
- *   fetch: lumora.fetch,
- *   websocket: lumora.websocket
+ *   port: server.config.server.port,
+ *   fetch: server.fetch,
+ *   websocket: server.websocket
  * };
  * ```
  */
-export async function initLumora(configOrPath: LumoraConfig | string): Promise<LumoraInstance> {
-  const config = await loadLumoraConfig(configOrPath);
-  const events = new LumoraEventEmitter<LumoraEventMap>();
-  const realtime = new LumoraRealtimeHub(
+export async function initAstrakeServer(configOrPath: AstrakeConfig | string): Promise<AstrakeInstance> {
+  const config = await loadAstrakeConfig(configOrPath);
+  const events = new AstrakeEventEmitter<AstrakeEventMap>();
+  const realtime = new AstrakeRealtimeHub(
     config.auth.mode === "jwt" ? config.auth.secret : undefined,
     {
       heartbeatIntervalMs: config.realtime.heartbeatIntervalMs,
       maxReplayBuffer: config.realtime.maxReplayBuffer
     }
   );
-  const database = new LumoraDatabase(config.database, events, config.multiTenancy);
+  const database = new AstrakeDatabase(config.database, events, config.multiTenancy);
   const resources: DefineResourceResult[] = config.resources
     ? config.resources
     : config.routes
@@ -432,9 +424,8 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
 
   const { upgradeWebSocket, websocket } = createBunWebSocket();
   const app = new Hono<{ Variables: AppVariables }>();
-  const logger = new LumoraLogger(config.logging.level);
+  const logger = new AstrakeLogger(config.logging.level);
 
-  // RFC-10: Lightweight zero-overhead request telemetry counters
   const startedAt = Date.now();
   let requestsTotal = 0;
   let errorsTotal = 0;
@@ -468,8 +459,8 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
 
   app.onError((err, c) => {
     logger.error("app:error", err, c.get("requestId"));
-    
-    if (err instanceof LumoraHttpError) {
+
+    if (err instanceof AstrakeHttpError) {
       return c.json({
         ok: false,
         error: { code: err.code, message: err.message, details: err.details },
@@ -501,21 +492,15 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
     c.header("X-Content-Type-Options", "nosniff");
     c.header("X-Frame-Options", "DENY");
 
-    c.set("lumoraJson", (data: unknown, status = 200) => {
-      return c.json({ ok: true, data }, status as 200);
-    });
-    c.set("lumoraError", (message: string, status = 400) => {
-      return c.json({ ok: false, error: message, requestId: c.get("requestId") }, status as 400);
-    });
     c.set("ok", ((data: unknown, meta?: Record<string, unknown>) => {
       return c.json({ ok: true, data, meta, requestId: c.get("requestId") }, 200);
-    }) as LumoraHonoVariables["ok"]);
+    }) as AstrakeHonoVariables["ok"]);
     c.set("list", ((rows: unknown[], meta: { total: number; page: number; pageSize: number; [key: string]: unknown }) => {
       return c.json({ ok: true, data: rows, meta, requestId: c.get("requestId") }, 200);
-    }) as LumoraHonoVariables["list"]);
+    }) as AstrakeHonoVariables["list"]);
     c.set("created", ((data: unknown) => {
       return c.json({ ok: true, data, requestId: c.get("requestId") }, 201);
-    }) as LumoraHonoVariables["created"]);
+    }) as AstrakeHonoVariables["created"]);
     c.set("noContent", () => {
       return new Response(null, { status: 204 });
     });
@@ -558,8 +543,7 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
   await database.ensureAuditTable();
   await database.ensureCronLogTable();
 
-  // Migration engine — mode-aware (auto in dev, strict in prod, off in test)
-  const migrationEngine = new LumoraMigrationEngine(database, config, logger);
+  const migrationEngine = new AstrakeMigrationEngine(database, config, logger);
   try {
     await migrationEngine.run();
   } catch (err) {
@@ -568,20 +552,23 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
   }
 
   const emailService = config.email
-    ? createEmailService(config.email, database.sql)
+    ? createEmailService(config.email, database.sql, config.database.client)
     : undefined;
 
   const aiService = config.ai
-    ? createAIService(config.ai, database.sql)
+    ? createAIService(config.ai, database.sql, config.database.client)
     : undefined;
 
-  const rateLimitStore = config.rateLimit.enabled 
+  const rateLimitStore = config.rateLimit.enabled
     ? (config.rateLimit.store === "database"
-        ? new PostgresRateLimitStore(database.sql, config.database.client === "postgresql" ? config.database.schema : undefined)
+        ? new DatabaseRateLimitStore(database.sql, {
+            client: config.database.client,
+            schema: config.database.client === "postgresql" ? config.database.schema : undefined
+          })
         : new MemoryRateLimitStore())
     : undefined;
 
-  logger.event("init", "starting lumora instance...");
+  logger.event("init", "starting astrake server...");
   events.emit("lifecycle:init", { config });
 
   for (const resource of resources) {
@@ -615,7 +602,6 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
 
     app.get(resourceBase, async (c) => {
       const auth = await authorize(config, resource, c, undefined, database).catch((err) => {
-        // Auth errors (expired tokens, bad credentials) are expected user-level errors; log verbosely only
         logger.event("auth", String(err));
         return errorResponse(String(err), 401, c.get("requestId"));
       });
@@ -632,12 +618,7 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
         resource.query?.defaultPageSize ?? 20,
         resource.query?.maxPageSize ?? 100
       );
-      // LS-9: extract scope from auth for store-scoped resources
-      const resourceScopeDef = resource.permissions?.scope;
-      const scopeValue = resourceScopeDef && auth?.scope?.[resourceScopeDef.field];
-      const scopeOption = resourceScopeDef && scopeValue !== undefined
-        ? { field: resourceScopeDef.field, value: scopeValue }
-        : undefined;
+      const scopeOption = getScopeOption(resource, auth);
       const reqDb = c.get("db") ?? database;
       const result = await reqDb.list(resource, {
         filters: new URL(c.req.url).searchParams,
@@ -649,7 +630,6 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
         scope: scopeOption
       });
 
-      // LS-1 + LS-2: resolve computed fields and relational includes
       const includeParam = c.req.query("include");
       const includes = includeParam ? includeParam.split(",").map((s) => s.trim()).filter(Boolean) : [];
       let items = result.items;
@@ -668,7 +648,6 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
       return c.json({ ok: true, data: items, total: result.total, page: result.page, pageSize: result.pageSize, totalPages, hasNextPage, nextCursor: result.nextCursor });
     });
 
-    // LS-5: CSV export endpoint (only if resource declares export.csv)
     if (resource.export?.csv) {
       const csvOpts: ResourceExportCsvOptions = typeof resource.export.csv === "object" ? resource.export.csv : {};
       app.get(`${resourceBase}/export/csv`, async (c) => {
@@ -680,15 +659,19 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
         const denied = await checkPermission(resource, "GET_LIST", auth);
         if (denied) return denied;
         const maxRows = csvOpts.maxRows ?? 10_000;
+        const scopeOption = getScopeOption(resource, auth);
         const reqDb = c.get("db") ?? database;
         const result = await reqDb.list(resource, {
           filters: new URL(c.req.url).searchParams,
           search: c.req.query("search"),
           sort: c.req.query("sort"),
           page: 1,
-          pageSize: maxRows
+          pageSize: maxRows,
+          scope: scopeOption
         });
-        const csv = exportToCsv(result.items, resource, csvOpts);
+        const userRoles = auth?.roles ?? (auth?.claims?.roles as string[] | undefined) ?? [];
+        const redactedItems = result.items.map((record) => filterFieldsByRole(record, resource, userRoles));
+        const csv = exportToCsv(redactedItems, resource, csvOpts);
         const filename = getCsvFilename(resource, csvOpts);
         return new Response(csv, {
           headers: {
@@ -699,99 +682,164 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
       });
     }
 
-    // LS-4: Bulk create endpoint
-    if (resource.bulk !== undefined || true) { // always mounted; resource.bulk config controls transaction behaviour
-      app.post(`${resourceBase}/bulk`, async (c) => {
-        if (resource.readOnly) return c.json({ ok: false, error: "Method Not Allowed" }, 405);
-        const auth = await authorize(config, resource, c, undefined, database).catch((err) => {
-          logger.event("auth", String(err));
-          return errorResponse(String(err), 401, c.get("requestId"));
-        });
-        if (auth instanceof Response) return auth;
-        const denied = await checkPermission(resource, "POST", auth);
-        if (denied) return denied;
-        const requestId = c.get("requestId");
-        const body = await c.req.json().catch(() => ({})) as Record<string, unknown>;
-        const rawRecords: unknown[] = Array.isArray(body.records) ? body.records : [];
-        if (rawRecords.length === 0) {
-          return c.json({ ok: false, error: "No records provided in body.records" }, 400);
-        }
-        const audit = buildAudit("POST", new URL(c.req.url).pathname, requestId);
-        const transactional = resource.bulk?.transactional !== false;
-        const operation = (body.operation as "create" | "update" | "delete") ?? "create";
-        const reqDb = c.get("db") ?? database;
-        const tenantId = extractTenantIdFromAuth(config, auth);
+    app.post(`${resourceBase}/bulk`, async (c) => {
+      if (resource.readOnly) return c.json({ ok: false, error: "Method Not Allowed" }, 405);
+      const auth = await authorize(config, resource, c, undefined, database).catch((err) => {
+        logger.event("auth", String(err));
+        return errorResponse(String(err), 401, c.get("requestId"));
+      });
+      if (auth instanceof Response) return auth;
 
-        if (operation === "delete") {
-          const ids = rawRecords.map(String);
-          const dbResults = await reqDb.deleteBulk(resource, ids, audit);
-          
-          let dbIdx = 0;
-          const results = ids.map(() => {
-            const result = dbResults[dbIdx++]!;
-            if (result.success && result.data) {
-              resource.hooks?.afterDelete?.(result.data);
-              const eventPayload: ResourceEventPayload = { resource: resource.resource, action: "deleted", record: result.data, audit, tenantId };
-              events.emit("resource:delete:after", eventPayload);
-              realtime.publish(eventPayload);
-            }
-            return result;
-          });
-          const userRoles = auth?.roles ?? (auth?.claims?.roles as string[] | undefined) ?? [];
-          const filteredResults = results.map(r => r.data ? { ...r, data: filterFieldsByRole(r.data, resource, userRoles) } : r);
-          return c.json({ ok: true, results: filteredResults });
-        }
+      const requestId = c.get("requestId");
+      const body = await c.req.json().catch(() => ({})) as Record<string, unknown>;
+      const operation = (body.operation as "create" | "update" | "delete") ?? "create";
 
-        const isUpdate = operation === "update";
-        const processedInputs: (Record<string, unknown> | { _error: string })[] = [];
-        for (const raw of rawRecords) {
-          try {
-            const parsedRaw = parseBody(raw);
-            const payload = validatePayload(resource, parsedRaw, isUpdate ? "update" : "create");
-            const input = isUpdate
-              ? (resource.hooks?.beforeUpdate ? await resource.hooks.beforeUpdate({ id: String(parsedRaw.id), input: payload, auth, resource, database: reqDb }) : payload)
-              : (resource.hooks?.beforeCreate ? await resource.hooks.beforeCreate({ input: payload, auth, resource, database: reqDb }) : payload);
-            if (isUpdate && parsedRaw.id) {
-              input.id = parsedRaw.id;
+      if ((operation === "update" || operation === "delete") && resource.immutable) {
+        return c.json({ ok: false, error: "Method Not Allowed" }, 405);
+      }
+
+      const permMethod: ResourceMethod =
+        operation === "create" ? "POST" : operation === "update" ? "PUT" : "DELETE";
+      const denied = await checkPermission(resource, permMethod, auth).catch((err) => {
+        logger.error("permit", err, requestId);
+        return err instanceof Response ? err : errorResponse(String(err), 403, requestId);
+      });
+      if (denied) return denied;
+
+      const rawRecords: unknown[] = Array.isArray(body.records) ? body.records : [];
+      if (rawRecords.length === 0) {
+        return c.json({ ok: false, error: "No records provided in body.records" }, 400);
+      }
+
+      const audit = buildAudit("POST", new URL(c.req.url).pathname, requestId);
+      const transactional = resource.bulk?.transactional !== false;
+      const reqDb = c.get("db") ?? database;
+      const tenantId = extractTenantIdFromAuth(config, auth);
+      const scopeOption = getScopeOption(resource, auth);
+      const userRoles = auth?.roles ?? (auth?.claims?.roles as string[] | undefined) ?? [];
+
+      if (operation === "delete") {
+        const ids = rawRecords.map(String);
+        const existingMap = new Map<string, Record<string, unknown>>();
+        if (scopeOption || resource.permissions?.allowRecord || resource.audit) {
+          for (const id of ids) {
+            const existing = await reqDb.get(resource, id);
+            if (existing) {
+              if (scopeOption && existing[scopeOption.field] !== scopeOption.value) {
+                return errorResponse("Forbidden", 403, requestId);
+              }
+              if (resource.permissions?.allowRecord) {
+                const ok = await resource.permissions.allowRecord(auth as AstrakeAuthResult, existing);
+                if (!ok) return errorResponse("Forbidden", 403, requestId);
+              }
+              existingMap.set(id, existing);
             }
-            processedInputs.push(input);
-          } catch (err) {
-            if (transactional) {
-              return c.json({ ok: false, error: `Validation error: ${String(err)}` }, 400);
-            }
-            processedInputs.push({ _error: String(err) });
           }
         }
-        
-        const validInputs = processedInputs.filter((r): r is Record<string, unknown> => !("_error" in r));
-        const dbResults = isUpdate
-          ? await reqDb.updateBulk(resource, validInputs, audit)
-          : await reqDb.createBulk(resource, validInputs, audit);
-        
+
+        const dbResults = await reqDb.deleteBulk(resource, ids, audit);
         let dbIdx = 0;
-        const results = processedInputs.map((r) => {
-          if ("_error" in r) return { success: false, error: (r as { _error: string })._error };
+        const results = await Promise.all(ids.map(async (id) => {
           const result = dbResults[dbIdx++]!;
           if (result.success && result.data) {
-            if (isUpdate) {
-              resource.hooks?.afterUpdate?.(result.data);
-              const eventPayload: ResourceEventPayload = { resource: resource.resource, action: "updated", record: result.data, audit, tenantId };
-              events.emit("resource:update:after", eventPayload);
-              realtime.publish(eventPayload);
-            } else {
-              resource.hooks?.afterCreate?.(result.data);
-              const eventPayload: ResourceEventPayload = { resource: resource.resource, action: "created", record: result.data, audit, tenantId };
-              events.emit("resource:create:after", eventPayload);
-              realtime.publish(eventPayload);
-            }
+            const oldSnapshot = existingMap.get(id) ?? {};
+            await writeAudit(config, reqDb, resource, "delete", auth, audit, oldSnapshot, {}, id);
+            await resource.hooks?.afterDelete?.(result.data);
+            const eventPayload: ResourceEventPayload = { resource: resource.resource, action: "deleted", record: result.data, audit, tenantId };
+            events.emit("resource:delete:after", eventPayload);
+            events.emit(`resource:${resource.resource}:afterDelete`, eventPayload);
+            realtime.publish(eventPayload);
           }
           return result;
-        });
-        const userRoles = auth?.roles ?? (auth?.claims?.roles as string[] | undefined) ?? [];
+        }));
         const filteredResults = results.map(r => r.data ? { ...r, data: filterFieldsByRole(r.data, resource, userRoles) } : r);
         return c.json({ ok: true, results: filteredResults });
-      });
-    }
+      }
+
+      const isUpdate = operation === "update";
+      const processedInputs: (Record<string, unknown> | { _error: string })[] = [];
+      const existingSnapshots = new Map<string, Record<string, unknown>>();
+
+      for (const raw of rawRecords) {
+        try {
+          const parsedRaw = parseBody(raw);
+          if (isUpdate) {
+            const targetId = String(parsedRaw.id ?? "");
+            if (scopeOption || resource.permissions?.allowRecord || resource.audit) {
+              const existing = targetId ? await reqDb.get(resource, targetId) : null;
+              if (!existing) {
+                if (transactional) return c.json({ ok: false, error: `Not found: ${targetId}` }, 404);
+                processedInputs.push({ _error: `Not found: ${targetId}` });
+                continue;
+              }
+              if (scopeOption && existing[scopeOption.field] !== scopeOption.value) {
+                return errorResponse("Forbidden", 403, requestId);
+              }
+              if (resource.permissions?.allowRecord) {
+                const ok = await resource.permissions.allowRecord(auth as AstrakeAuthResult, existing);
+                if (!ok) return errorResponse("Forbidden", 403, requestId);
+              }
+              existingSnapshots.set(targetId, existing);
+            }
+          }
+
+          const payload = validatePayload(resource, parsedRaw, isUpdate ? "update" : "create");
+          if (scopeOption) {
+            if (payload[scopeOption.field] !== undefined && payload[scopeOption.field] !== scopeOption.value) {
+              return errorResponse("Forbidden", 403, requestId);
+            }
+            if (!isUpdate) {
+              payload[scopeOption.field] = scopeOption.value;
+            }
+          }
+
+          const input = isUpdate
+            ? (resource.hooks?.beforeUpdate ? await resource.hooks.beforeUpdate({ id: String(parsedRaw.id), input: payload, auth, resource, database: reqDb }) : payload)
+            : (resource.hooks?.beforeCreate ? await resource.hooks.beforeCreate({ input: payload, auth, resource, database: reqDb }) : payload);
+          if (isUpdate && parsedRaw.id) {
+            input.id = parsedRaw.id;
+          }
+          processedInputs.push(input);
+        } catch (err) {
+          if (transactional) {
+            return c.json({ ok: false, error: `Validation error: ${String(err)}` }, 400);
+          }
+          processedInputs.push({ _error: String(err) });
+        }
+      }
+
+      const validInputs = processedInputs.filter((r): r is Record<string, unknown> => !("_error" in r));
+      const dbResults = isUpdate
+        ? await reqDb.updateBulk(resource, validInputs, audit)
+        : await reqDb.createBulk(resource, validInputs, audit);
+
+      let dbIdx = 0;
+      const results = await Promise.all(processedInputs.map(async (r) => {
+        if ("_error" in r) return { success: false, error: (r as { _error: string })._error };
+        const result = dbResults[dbIdx++]!;
+        if (result.success && result.data) {
+          const recordId = String(result.id ?? result.data.id ?? "");
+          if (isUpdate) {
+            await writeAudit(config, reqDb, resource, "update", auth, audit, existingSnapshots.get(recordId) ?? {}, result.data, recordId);
+            await resource.hooks?.afterUpdate?.(result.data);
+            const eventPayload: ResourceEventPayload = { resource: resource.resource, action: "updated", record: result.data, audit, tenantId };
+            events.emit("resource:update:after", eventPayload);
+            events.emit(`resource:${resource.resource}:afterUpdate`, eventPayload);
+            realtime.publish(eventPayload);
+          } else {
+            await writeAudit(config, reqDb, resource, "create", auth, audit, {}, result.data, recordId);
+            await resource.hooks?.afterCreate?.(result.data);
+            const eventPayload: ResourceEventPayload = { resource: resource.resource, action: "created", record: result.data, audit, tenantId };
+            events.emit("resource:create:after", eventPayload);
+            events.emit(`resource:${resource.resource}:afterCreate`, eventPayload);
+            realtime.publish(eventPayload);
+          }
+        }
+        return result;
+      }));
+      const filteredResults = results.map(r => r.data ? { ...r, data: filterFieldsByRole(r.data, resource, userRoles) } : r);
+      return c.json({ ok: true, results: filteredResults });
+    });
 
     app.post(resourceBase, async (c) => {
       if (resource.readOnly) return c.json({ ok: false, error: "Method Not Allowed" }, 405);
@@ -809,7 +857,6 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
       if (denied) return denied;
       const requestId = c.get("requestId");
       const reqDb = c.get("db") ?? database;
-      // LS-3: detect multipart uploads for resources with file fields
       let payload: Record<string, unknown>;
       try {
         const contentType = c.req.header("content-type") ?? "";
@@ -827,6 +874,15 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
       } catch (err) {
         return c.json({ ok: false, error: String(err) }, 400);
       }
+
+      const scopeOption = getScopeOption(resource, auth);
+      if (scopeOption) {
+        if (payload[scopeOption.field] !== undefined && payload[scopeOption.field] !== scopeOption.value) {
+          return errorResponse("Forbidden", 403, requestId);
+        }
+        payload[scopeOption.field] = scopeOption.value;
+      }
+
       const input = resource.hooks?.beforeCreate ? await resource.hooks.beforeCreate({ input: payload, auth, resource, database: reqDb }) : payload;
       const audit = buildAudit("POST", new URL(c.req.url).pathname, requestId);
       const tenantId = extractTenantIdFromAuth(config, auth);
@@ -836,7 +892,7 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
       try {
         record = await reqDb.create(resource, input, audit);
       } catch (err) {
-        if (err instanceof LumoraDuplicateError) {
+        if (err instanceof AstrakeDuplicateError) {
           return c.json({ ok: false, error: err.message }, 409);
         }
         logger.error("db:create", err, requestId);
@@ -846,13 +902,11 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
       await resource.hooks?.afterCreate?.(record);
       const eventPayload: ResourceEventPayload = { resource: resource.resource, action: "created", record, audit, tenantId };
       events.emit("resource:create:after", eventPayload);
-      // LS-6: namespaced per-resource event for targeted subscription
       events.emit(`resource:${resource.resource}:afterCreate`, eventPayload);
       realtime.publish(eventPayload);
       const userRoles = auth?.roles ?? (auth?.claims?.roles as string[] | undefined) ?? [];
       return c.json({ ok: true, data: filterFieldsByRole(record, resource, userRoles) }, 201);
     });
-
 
     const updateHandler = async (c: Context<{ Variables: AppVariables }>) => {
       if (resource.readOnly || resource.immutable) return c.json({ ok: false, error: "Method Not Allowed" }, 405);
@@ -876,14 +930,20 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
       if (!existingSnapshot) {
         return c.json({ ok: false, error: "Not found" }, 404);
       }
-      // RFC-08: Record-level policy check
+      const scopeOption = getScopeOption(resource, auth);
+      if (scopeOption && existingSnapshot[scopeOption.field] !== scopeOption.value) {
+        return errorResponse("Forbidden", 403, requestId);
+      }
       if (resource.permissions?.allowRecord) {
-        const allowedRecord = await resource.permissions.allowRecord(auth as LumoraAuthResult, existingSnapshot);
+        const allowedRecord = await resource.permissions.allowRecord(auth as AstrakeAuthResult, existingSnapshot);
         if (!allowedRecord) {
           return errorResponse("Forbidden", 403, requestId);
         }
       }
       const payload = validatePayload(resource, parseBody(await c.req.json().catch(() => ({}))), "update");
+      if (scopeOption && payload[scopeOption.field] !== undefined && payload[scopeOption.field] !== scopeOption.value) {
+        return errorResponse("Forbidden", 403, requestId);
+      }
       const input = resource.hooks?.beforeUpdate
         ? await resource.hooks.beforeUpdate({ id, input: payload, auth, resource, database: reqDb })
         : payload;
@@ -894,7 +954,7 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
       try {
         record = await reqDb.update(resource, id, input, audit);
       } catch (err) {
-        if (err instanceof LumoraDuplicateError) {
+        if (err instanceof AstrakeDuplicateError) {
           return c.json({ ok: false, error: err.message }, 409);
         }
         logger.error("db:update", err, requestId);
@@ -907,7 +967,6 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
       await resource.hooks?.afterUpdate?.(record);
       const eventPayload: ResourceEventPayload = { resource: resource.resource, action: "updated", record, audit, tenantId };
       events.emit("resource:update:after", eventPayload);
-      // LS-6: namespaced per-resource event
       events.emit(`resource:${resource.resource}:afterUpdate`, eventPayload);
       realtime.publish(eventPayload);
       const userRoles = auth?.roles ?? (auth?.claims?.roles as string[] | undefined) ?? [];
@@ -939,14 +998,20 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
       if (denied) return denied;
       const requestId = c.get("requestId");
       const reqDb = c.get("db") ?? database;
-      if (resource.permissions?.allowRecord) {
+      const scopeOption = getScopeOption(resource, auth);
+      if (scopeOption || resource.permissions?.allowRecord) {
         const existing = await reqDb.get(resource, id);
         if (!existing) {
           return c.json({ ok: false, error: "Not found" }, 404);
         }
-        const allowedRecord = await resource.permissions.allowRecord(auth as LumoraAuthResult, existing);
-        if (!allowedRecord) {
+        if (scopeOption && existing[scopeOption.field] !== scopeOption.value) {
           return errorResponse("Forbidden", 403, requestId);
+        }
+        if (resource.permissions?.allowRecord) {
+          const allowedRecord = await resource.permissions.allowRecord(auth as AstrakeAuthResult, existing);
+          if (!allowedRecord) {
+            return errorResponse("Forbidden", 403, requestId);
+          }
         }
       }
       const audit = buildAudit("DELETE", new URL(c.req.url).pathname, requestId);
@@ -961,7 +1026,6 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
       await resource.hooks?.afterDelete?.(record);
       const eventPayload: ResourceEventPayload = { resource: resource.resource, action: "deleted", record, audit, tenantId };
       events.emit("resource:delete:after", eventPayload);
-      // LS-6: namespaced per-resource event
       events.emit(`resource:${resource.resource}:afterDelete`, eventPayload);
       realtime.publish(eventPayload);
       const userRoles = auth?.roles ?? (auth?.claims?.roles as string[] | undefined) ?? [];
@@ -970,28 +1034,29 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
 
     if (config.realtime.enabled) {
       app.get(`${resourceBase}/${config.realtime.sseSuffix}`, async (c) => {
-        let auth: LumoraAuthResult | undefined;
-        try {
-          const res = await authorize(config, resource, c, c.req.query("token"), database);
-          if (!(res instanceof Response)) {
-            auth = res;
-          }
-        } catch {
-          // Handled below by createSseResponse if query-token is required
+        const authResult = await authorize(config, resource, c, c.req.query("token"), database).catch((err) => {
+          logger.event("auth", String(err));
+          return errorResponse(String(err), 401, c.get("requestId"));
+        });
+        if (authResult instanceof Response) {
+          return authResult;
         }
-        const tenantId = extractTenantIdFromAuth(config, auth);
-        const resourceScopeDef = resource.permissions?.scope;
-        const scopeValue = resourceScopeDef && auth?.scope?.[resourceScopeDef.field];
-        const scopeOption = resourceScopeDef && scopeValue !== undefined
-          ? { field: resourceScopeDef.field, value: scopeValue }
-          : undefined;
+        const denied = await checkPermission(resource, "GET_LIST", authResult).catch((err) => {
+          logger.error("permit", err, c.get("requestId"));
+          return err instanceof Response ? err : errorResponse(String(err), 403, c.get("requestId"));
+        });
+        if (denied) return denied;
+
+        const tenantId = extractTenantIdFromAuth(config, authResult);
+        const scopeOption = getScopeOption(resource, authResult);
         const authOpts: SseAuthOptions = {
-          mode: config.auth.mode === "jwt" ? "query-token" : "none",
+          mode: "none",
           tenantId,
           scope: scopeOption
         };
         return realtime.createSseResponse(resource.resource, c as unknown as Context, authOpts);
       });
+
       app.get(
         `${resourceBase}/${config.realtime.websocketSuffix}`,
         async (c, next) => {
@@ -1005,17 +1070,17 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
             logger.event("auth", String(err));
             return errorResponse(String(err), 401, c.get("requestId"));
           });
-          
           if (auth instanceof Response) {
             return auth;
           }
+          const denied = await checkPermission(resource, "GET_LIST", auth).catch((err) => {
+            logger.error("permit", err, c.get("requestId"));
+            return err instanceof Response ? err : errorResponse(String(err), 403, c.get("requestId"));
+          });
+          if (denied) return denied;
 
           const tenantId = extractTenantIdFromAuth(config, auth);
-          const resourceScopeDef = resource.permissions?.scope;
-          const scopeValue = resourceScopeDef && auth?.scope?.[resourceScopeDef.field];
-          const scopeOption = resourceScopeDef && scopeValue !== undefined
-            ? { field: resourceScopeDef.field, value: scopeValue }
-            : undefined;
+          const scopeOption = getScopeOption(resource, auth);
 
           const handler = upgradeWebSocket((c) => ({
             onOpen: (_event, ws) => {
@@ -1048,7 +1113,6 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
       );
     }
 
-
     app.get(`${resourceBase}/:id`, async (c) => {
       const auth = await authorize(config, resource, c, undefined, database).catch((err) => {
         logger.event("auth", String(err));
@@ -1067,20 +1131,16 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
       if (!record) {
         return c.json({ ok: false, error: "Not found" }, 404);
       }
-      // LS-9: enforce resource scope on GET /:id as well
-      const resourceScopeDef = resource.permissions?.scope;
-      const scopeValue = resourceScopeDef && auth?.scope?.[resourceScopeDef.field];
-      if (resourceScopeDef && scopeValue !== undefined && record[resourceScopeDef.field] !== scopeValue) {
+      const scopeOption = getScopeOption(resource, auth);
+      if (scopeOption && record[scopeOption.field] !== scopeOption.value) {
         return errorResponse("Forbidden", 403, c.get("requestId"));
       }
-      // RFC-08: Record-level policy check
       if (resource.permissions?.allowRecord) {
-        const allowedRecord = await resource.permissions.allowRecord(auth as LumoraAuthResult, record);
+        const allowedRecord = await resource.permissions.allowRecord(auth as AstrakeAuthResult, record);
         if (!allowedRecord) {
           return errorResponse("Forbidden", 403, c.get("requestId"));
         }
       }
-      // LS-1 + LS-2: resolve computed fields and relational includes
       const includeParam = c.req.query("include");
       const includes = includeParam ? includeParam.split(",").map((s) => s.trim()).filter(Boolean) : [];
       if (resource.computed) record = await resolveComputed(record, resource, auth, reqDb);
@@ -1096,16 +1156,14 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
     app.get(config.docs.path, (c) => c.html(renderDocsUi(config)));
   }
 
-  // LS-3: Serve uploaded files from the configured upload directory
   if (config.upload) {
     const uploadDir = config.upload.dir;
-    const serveAt = config.upload.serveAt ?? "/__lumora/uploads";
+    const serveAt = config.upload.serveAt ?? "/__astrake/uploads";
     app.get(`${serveAt}/:filename`, async (c) => {
       return serveUploadedFile(c.req.param("filename"), uploadDir);
     });
   }
 
-  // RFC-10: Deep liveness + DB readiness probe (/health and /__lumora/health)
   const healthHandler = async (c: Context) => {
     const probeStart = performance.now();
     let dbStatus: "connected" | "disconnected" = "connected";
@@ -1134,10 +1192,9 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
     );
   };
   app.get("/health", healthHandler);
-  app.get("/__lumora/health", healthHandler);
+  app.get("/__astrake/health", healthHandler);
 
-  // RFC-10: Request telemetry endpoint (/metrics and /__lumora/metrics)
-  app.get("/__lumora/metrics", (c) => {
+  app.get("/__astrake/metrics", (c) => {
     const uptimeSeconds = Math.floor((Date.now() - startedAt) / 1000);
     const avgLatencyMs = requestsTotal > 0 ? Number((latencySumMs / requestsTotal).toFixed(2)) : 0;
     const accept = c.req.header("accept") ?? "";
@@ -1145,21 +1202,21 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
 
     if (format === "prometheus" || accept.includes("text/plain")) {
       const lines = [
-        "# HELP lumora_requests_total Total number of HTTP requests processed.",
-        "# TYPE lumora_requests_total counter",
-        `lumora_requests_total ${requestsTotal}`,
-        "# HELP lumora_errors_total Total number of HTTP 5xx errors.",
-        "# TYPE lumora_errors_total counter",
-        `lumora_errors_total ${errorsTotal}`,
-        "# HELP lumora_request_duration_ms_sum Cumulative request duration in milliseconds.",
-        "# TYPE lumora_request_duration_ms_sum counter",
-        `lumora_request_duration_ms_sum ${latencySumMs}`,
-        "# HELP lumora_uptime_seconds Process uptime in seconds.",
-        "# TYPE lumora_uptime_seconds gauge",
-        `lumora_uptime_seconds ${uptimeSeconds}`
+        "# HELP astrake_requests_total Total number of HTTP requests processed.",
+        "# TYPE astrake_requests_total counter",
+        `astrake_requests_total ${requestsTotal}`,
+        "# HELP astrake_errors_total Total number of HTTP 5xx errors.",
+        "# TYPE astrake_errors_total counter",
+        `astrake_errors_total ${errorsTotal}`,
+        "# HELP astrake_request_duration_ms_sum Cumulative request duration in milliseconds.",
+        "# TYPE astrake_request_duration_ms_sum counter",
+        `astrake_request_duration_ms_sum ${latencySumMs}`,
+        "# HELP astrake_uptime_seconds Process uptime in seconds.",
+        "# TYPE astrake_uptime_seconds gauge",
+        `astrake_uptime_seconds ${uptimeSeconds}`
       ];
       for (const [code, count] of Object.entries(statusCounts)) {
-        lines.push(`lumora_http_responses_total{status="${code}"} ${count}`);
+        lines.push(`astrake_http_responses_total{status="${code}"} ${count}`);
       }
       return new Response(lines.join("\n") + "\n", {
         status: 200,
@@ -1181,14 +1238,13 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
   logger.banner(config, resources);
   events.emit("lifecycle:ready", { resources: resources.map((resource) => resource.resource) });
 
-  // LS-8: start scheduled tasks (Bun.cron-based)
   const schedulerHandle = config.schedule && config.schedule.length > 0
     ? startScheduler(config.schedule, { database, logger })
     : undefined;
 
   const shutdownHooks: Array<() => Promise<void> | void> = [];
 
-  const instance: LumoraInstance = {
+  const instance: AstrakeInstance = {
     get apiPrefix() {
       return apiPrefix(config);
     },
@@ -1219,7 +1275,7 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
             return errorResponse(String(err), 401, c.get("requestId"));
           });
           if (auth instanceof Response) return auth;
-          
+
           if (options.roles && options.roles.length > 0) {
             const userRoles = auth?.roles ?? (auth?.claims?.roles as string[] | undefined) ?? [];
             if (!userRoles.includes("super-admin") && !options.roles.some((r) => userRoles.includes(r))) {
@@ -1230,7 +1286,6 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
         });
       }
 
-      // RFC-04: Apply rate limiting when explicitly configured on mountModule OR inherited from global config.rateLimit
       const rlDisabled =
         options?.rateLimit === false ||
         (typeof options?.rateLimit === "object" && options.rateLimit.disabled === true);
@@ -1280,7 +1335,6 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
         });
       }
 
-      // RFC-07: OpenAPI 3.1.0 Introspection (@hono/zod-openapi + Hono router.routes + manual overrides)
       const defaultTags = options?.openApiTags ?? [normalizedSub || "module"];
       const openApiRouter = router as unknown as {
         getOpenAPI31Document?: (docConfig: { openapi: string; info: { title: string; version: string } }) => {
@@ -1395,14 +1449,13 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
     },
     database,
     scheduler: schedulerHandle,
-    // LS-11: structured query executor with access to the resource registry
     query: createQueryExecutor(),
     resources,
     async close() {
       await schedulerHandle?.stop();
       realtime.close();
       await database.close();
-      logger.event("close", "lumora instance closed");
+      logger.event("close", "astrake server closed");
       events.emit("lifecycle:close", { name: config.name });
     }
   };
@@ -1410,7 +1463,7 @@ export async function initLumora(configOrPath: LumoraConfig | string): Promise<L
 }
 
 export function logAudit(
-  db: LumoraDatabase,
+  db: AstrakeDatabase,
   opts: AuditLogOpts,
   options?: { strict?: boolean; hashChain?: boolean }
 ): Promise<void> | void {
@@ -1434,7 +1487,7 @@ export function logAudit(
       );
     } catch (err) {
       if (options?.strict) throw err;
-      console.error("[lumora:audit] failed:", (err as Error).message);
+      console.error("[astrake:audit] failed:", (err as Error).message);
     }
   };
 
@@ -1447,7 +1500,7 @@ export function logAudit(
   }
 }
 
-export function createModuleContext(instance: LumoraInstance): LumoraModuleContext {
+export function createModuleContext(instance: AstrakeInstance): AstrakeModuleContext {
   return {
     db: instance.database,
     auth: instance.config.auth,

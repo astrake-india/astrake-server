@@ -10,16 +10,15 @@ export function parsePagination(
   defaultPageSize = 20,
   maxPageSize = 100
 ): PaginationOptions {
-  const page = Number(c.req.query("page") ?? 1);
-  const rawPageSize = c.req.query("pageSize") ?? c.req.query("limit");
-  const pageSize = Math.min(
-    Number(rawPageSize ?? defaultPageSize),
-    maxPageSize
-  );
-  return { page: Math.max(1, page), pageSize: Math.max(1, pageSize) };
+  const rawPage = Number(c.req.query("page") ?? 1);
+  const rawPageSize = Number(c.req.query("pageSize") ?? c.req.query("limit") ?? defaultPageSize);
+  const page = Number.isFinite(rawPage) ? Math.max(1, Math.floor(rawPage)) : 1;
+  const parsedSize = Number.isFinite(rawPageSize) ? Math.floor(rawPageSize) : defaultPageSize;
+  const pageSize = Math.max(1, Math.min(parsedSize, maxPageSize));
+  return { page, pageSize };
 }
 
-export interface PaginatedList<T> {
+export interface PaginatedList {
   total: number;
   page: number;
   pageSize: number;
@@ -30,9 +29,9 @@ export interface PaginatedList<T> {
 }
 
 export function paginated<T>(
-  rows: T[],
+  _rows: T[],
   meta: { total: number; page: number; pageSize: number; nextCursor?: string; [key: string]: unknown }
-): PaginatedList<T> {
+): PaginatedList {
   const totalPages = meta.pageSize > 0 ? Math.ceil(meta.total / meta.pageSize) : 0;
   const hasNextPage = meta.page < totalPages;
   return {

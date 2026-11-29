@@ -2,10 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { initLumora } from "../src/runtime";
+import { initAstrakeServer } from "../src/runtime";
 
 async function createHookApp() {
-  const root = await mkdtemp(path.join(os.tmpdir(), "lumora-hooks-db-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "astrake-hooks-db-"));
   const routesDir = path.join(root, "routes");
   await mkdir(routesDir, { recursive: true });
   await writeFile(
@@ -29,7 +29,7 @@ async function createHookApp() {
 };`
   );
 
-  const lumora = await initLumora({
+  const server = await initAstrakeServer({
     name: "fixture",
     mode: "development",
     api: { base: "/api", version: "v1" },
@@ -38,14 +38,14 @@ async function createHookApp() {
     routes: { dir: routesDir }
   });
 
-  return { root, lumora };
+  return { root, server };
 }
 
 describe("Hook database access", () => {
   test("beforeCreate hook receives database in context", async () => {
-    const { lumora } = await createHookApp();
+    const { server } = await createHookApp();
 
-    const res = await lumora.app.request("/api/v1/invoice", {
+    const res = await server.app.request("/api/v1/invoice", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ amount: 500 })
@@ -55,7 +55,7 @@ describe("Hook database access", () => {
     // The hook sets note = "hook-verified" only if database was accessible
     expect(record.note).toBe("hook-verified");
 
-    await lumora.close();
+    await server.close();
   });
 
   test("hook without database access would throw", async () => {

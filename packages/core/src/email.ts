@@ -1,5 +1,8 @@
 import nodemailer from "nodemailer";
 import type { SQL } from "bun";
+import type { AstrakeDatabaseConfig } from "./types";
+
+type DbClient = AstrakeDatabaseConfig["client"];
 
 export interface SmtpStaticConfig {
   source: "static";
@@ -14,12 +17,12 @@ export interface SmtpStaticConfig {
 
 export interface SmtpDbConfig {
   source: "db";
-  table: string;   // e.g. "app_settings"
+  table: string;       // e.g. "app_settings"
   keyColumn: string;   // column containing the setting name, default "key"
   valueColumn: string; // column containing the setting value, default "value"
 }
 
-export type LumoraEmailConfig = SmtpStaticConfig | SmtpDbConfig;
+export type AstrakeEmailConfig = SmtpStaticConfig | SmtpDbConfig;
 
 export interface SendMailOptions {
   to: string | string[];
@@ -28,24 +31,31 @@ export interface SendMailOptions {
   text?: string;
 }
 
-export interface LumoraEmailService {
+export interface AstrakeEmailService {
   send(options: SendMailOptions): Promise<void>;
   test(): Promise<{ ok: boolean; error?: string }>;
 }
 
+function quoteId(client: DbClient, id: string): string {
+  const safe = id.replace(/[`"]/g, "");
+  return client === "postgresql" ? `"${safe}"` : `\`${safe}\``;
+}
+
 async function resolveSmtpConfig(
-  cfg: LumoraEmailConfig,
-  sql?: SQL
+  cfg: AstrakeEmailConfig,
+  sql?: SQL,
+  client: DbClient = "sqlite"
 ): Promise<SmtpStaticConfig> {
   if (cfg.source === "static") return cfg;
 
   if (!sql) throw new Error("DB-backed SMTP config requires a database connection.");
 
-  const keyCol = cfg.keyColumn ?? "key";
-  const valCol = cfg.valueColumn ?? "value";
+  const keyCol = quoteId(client, cfg.keyColumn ?? "key");
+  const valCol = quoteId(client, cfg.valueColumn ?? "value");
+  const table = quoteId(client, cfg.table);
   const rows = await sql.unsafe<{ key: string; value: string }[]>(
-    `SELECT \`${keyCol}\` as key, \`${valCol}\` as value FROM \`${cfg.table}\`
-     WHERE \`${keyCol}\` IN ('smtp_host','smtp_port','smtp_secure','smtp_user','smtp_pass','smtp_from_name','smtp_from_email')`
+    `SELECT ${keyCol} AS ${quoteId(client, "key")}, ${valCol} AS ${quoteId(client, "value")} FROM ${table}
+     WHERE ${keyCol} IN ('smtp_host','smtp_port','smtp_secure','smtp_user','smtp_pass','smtp_from_name','smtp_from_email')`
   );
   const m = Object.fromEntries(rows.map((r) => [r.key, r.value]));
   return {
@@ -61,12 +71,13 @@ async function resolveSmtpConfig(
 }
 
 export function createEmailService(
-  cfg: LumoraEmailConfig,
-  sql?: SQL
-): LumoraEmailService {
+  cfg: AstrakeEmailConfig,
+  sql?: SQL,
+  client: DbClient = "sqlite"
+): AstrakeEmailService {
   return {
     async send(options) {
-      const resolved = await resolveSmtpConfig(cfg, sql);
+      const resolved = await resolveSmtpConfig(cfg, sql, client);
       const transporter = nodemailer.createTransport({
         host: resolved.host,
         port: resolved.port,
@@ -83,7 +94,7 @@ export function createEmailService(
     },
     async test() {
       try {
-        const resolved = await resolveSmtpConfig(cfg, sql);
+        const resolved = await resolveSmtpConfig(cfg, sql, client);
         const transporter = nodemailer.createTransport({
           host: resolved.host,
           port: resolved.port,

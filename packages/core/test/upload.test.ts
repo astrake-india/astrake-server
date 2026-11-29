@@ -28,10 +28,10 @@ describe("File Upload (LS-3)", () => {
   });
 
   test("file and file[] fields map to TEXT in db sqlTextType (no DB type error)", async () => {
-    const { LumoraDatabase } = await import("../src/db");
-    const { LumoraEventEmitter } = await import("../src/events");
-    const events = new LumoraEventEmitter();
-    const db = new LumoraDatabase({ client: "sqlite", url: ":memory:" }, events as any);
+    const { AstrakeDatabase } = await import("../src/db");
+    const { AstrakeEventEmitter } = await import("../src/events");
+    const events = new AstrakeEventEmitter();
+    const db = new AstrakeDatabase({ client: "sqlite", url: ":memory:" }, events as any);
     await db.connect();
     // Should not throw — file/file[] fields map to TEXT
     await expect(db.ensureResource(mediaResource)).resolves.toBeUndefined();
@@ -39,36 +39,36 @@ describe("File Upload (LS-3)", () => {
   });
 
   test("file fields are stored and retrieved as plain strings (URL)", async () => {
-    const { LumoraDatabase } = await import("../src/db");
-    const { LumoraEventEmitter } = await import("../src/events");
-    const events = new LumoraEventEmitter();
-    const db = new LumoraDatabase({ client: "sqlite", url: ":memory:" }, events as any);
+    const { AstrakeDatabase } = await import("../src/db");
+    const { AstrakeEventEmitter } = await import("../src/events");
+    const events = new AstrakeEventEmitter();
+    const db = new AstrakeDatabase({ client: "sqlite", url: ":memory:" }, events as any);
     await db.connect();
     await db.ensureResource(mediaResource);
     const record = await db.create(mediaResource, {
       title: "Design Photo",
-      image: "/__lumora/uploads/abc123.jpg",
+      image: "/__astrake/uploads/abc123.jpg",
     });
-    expect(record.image).toBe("/__lumora/uploads/abc123.jpg");
+    expect(record.image).toBe("/__astrake/uploads/abc123.jpg");
     await db.close();
   });
 
   test("file fields are not included in validatePayload (handled by handleFileUpload separately)", async () => {
     // validatePayload should skip file/file[] fields (they come from multipart, not JSON)
     // Verify by checking that creating a record with a file field via JSON still works
-    const { LumoraDatabase } = await import("../src/db");
-    const { LumoraEventEmitter } = await import("../src/events");
-    const events = new LumoraEventEmitter();
-    const db = new LumoraDatabase({ client: "sqlite", url: ":memory:" }, events as any);
+    const { AstrakeDatabase } = await import("../src/db");
+    const { AstrakeEventEmitter } = await import("../src/events");
+    const events = new AstrakeEventEmitter();
+    const db = new AstrakeDatabase({ client: "sqlite", url: ":memory:" }, events as any);
     await db.connect();
     await db.ensureResource(mediaResource);
     // Directly create with a URL string (mimicking what upload handler produces)
     const record = await db.create(mediaResource, {
       title: "CAD File",
-      image: "/__lumora/uploads/design.step",
+      image: "/__astrake/uploads/design.step",
     });
     expect(record.title).toBe("CAD File");
-    expect(record.image).toBe("/__lumora/uploads/design.step");
+    expect(record.image).toBe("/__astrake/uploads/design.step");
     await db.close();
   });
 });

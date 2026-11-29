@@ -2,10 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { initLumora } from "../src/runtime";
+import { initAstrakeServer } from "../src/runtime";
 
 async function createRealtimeFixture() {
-  const root = await mkdtemp(path.join(os.tmpdir(), "lumora-realtime-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "astrake-realtime-"));
   const routesDir = path.join(root, "routes");
   await mkdir(routesDir, { recursive: true });
   await writeFile(
@@ -17,7 +17,7 @@ async function createRealtimeFixture() {
 };`
   );
 
-  return initLumora({
+  return initAstrakeServer({
     name: "realtime",
     mode: "development",
     api: { base: "/api", version: "v1" },
@@ -29,7 +29,7 @@ async function createRealtimeFixture() {
 }
 
 async function createJwtRealtimeFixture() {
-  const root = await mkdtemp(path.join(os.tmpdir(), "lumora-jwt-realtime-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "astrake-jwt-realtime-"));
   const routesDir = path.join(root, "routes");
   await mkdir(routesDir, { recursive: true });
   await writeFile(
@@ -41,7 +41,7 @@ async function createJwtRealtimeFixture() {
 };`
   );
 
-  return initLumora({
+  return initAstrakeServer({
     name: "jwt-realtime",
     mode: "development",
     api: { base: "/api", version: "v1" },
@@ -54,19 +54,19 @@ async function createJwtRealtimeFixture() {
 
 describe("realtime", () => {
   test("publishes SSE and WebSocket messages", async () => {
-    const lumora = await createRealtimeFixture();
-    const server = Bun.serve({
+    const astrake = await createRealtimeFixture();
+    const httpServer = Bun.serve({
       port: 0,
-      fetch: lumora.fetch,
-      websocket: lumora.websocket
+      fetch: astrake.fetch,
+      websocket: astrake.websocket
     });
 
-    const sseResponse = await fetch(`http://127.0.0.1:${server.port}/api/v1/company/events`);
+    const sseResponse = await fetch(`http://127.0.0.1:${httpServer.port}/api/v1/company/events`);
     const reader = sseResponse.body!.getReader();
     await reader.read();
 
     const received = await new Promise<string>((resolve, reject) => {
-      const socket = new WebSocket(`ws://127.0.0.1:${server.port}/api/v1/company/ws`);
+      const socket = new WebSocket(`ws://127.0.0.1:${httpServer.port}/api/v1/company/ws`);
       socket.addEventListener("message", (event) => {
         if (typeof event.data === "string" && event.data.includes("message")) {
           resolve(event.data);
@@ -81,7 +81,7 @@ describe("realtime", () => {
 
     expect(received).toContain("message");
 
-    await fetch(`http://127.0.0.1:${server.port}/api/v1/company`, {
+    await fetch(`http://127.0.0.1:${httpServer.port}/api/v1/company`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ name: "Realtime Co" })
@@ -93,52 +93,50 @@ describe("realtime", () => {
     }
     expect(text).toContain("created");
 
-    server.stop(true);
-    await lumora.close();
+    httpServer.stop(true);
+    await astrake.close();
   });
 
   test("query-token auth on SSE", async () => {
-    const lumora = await createJwtRealtimeFixture();
-    const server = Bun.serve({
+    const astrake = await createJwtRealtimeFixture();
+    const httpServer = Bun.serve({
       port: 0,
-      fetch: lumora.fetch,
-      websocket: lumora.websocket
+      fetch: astrake.fetch,
+      websocket: astrake.websocket
     });
 
-    const resNoToken = await fetch(`http://127.0.0.1:${server.port}/api/v1/company/events`);
+    const resNoToken = await fetch(`http://127.0.0.1:${httpServer.port}/api/v1/company/events`);
     expect(resNoToken.status).toBe(401);
 
-    const resInvalid = await fetch(`http://127.0.0.1:${server.port}/api/v1/company/events?token=invalid`);
+    const resInvalid = await fetch(`http://127.0.0.1:${httpServer.port}/api/v1/company/events?token=invalid`);
     expect(resInvalid.status).toBe(401);
 
     const { sign } = await import("hono/jwt");
     const validToken = await sign({ sub: "user123", exp: Math.floor(Date.now() / 1000) + 3600 }, "supersecret");
-    
-    const resValid = await fetch(`http://127.0.0.1:${server.port}/api/v1/company/events?token=${validToken}`);
+
+    const resValid = await fetch(`http://127.0.0.1:${httpServer.port}/api/v1/company/events?token=${validToken}`);
     expect(resValid.status).toBe(200);
     const reader = resValid.body!.getReader();
     await reader.read();
 
-    server.stop(true);
-    await lumora.close();
+    httpServer.stop(true);
+    await astrake.close();
   });
 
   test("realtime disabled — /events and /ws return 404", async () => {
-    // fixture without realtime: { enabled: true }
-    const lumora = await initLumora({
+    const astrake = await initAstrakeServer({
       name: "no-realtime",
       mode: "development",
       api: { base: "/api", version: "v1" },
       auth: { mode: "disabled" },
       database: { client: "sqlite", url: "sqlite://:memory:" },
       resources: [{ kind: "resource", resource: "item", fields: { name: { type: "string" } } }]
-      // no realtime block — defaults to disabled under Option C
     });
 
-    const server = Bun.serve({ port: 0, fetch: lumora.fetch, websocket: lumora.websocket });
-    const res = await fetch(`http://127.0.0.1:${server.port}/api/v1/item/events`);
+    const httpServer = Bun.serve({ port: 0, fetch: astrake.fetch, websocket: astrake.websocket });
+    const res = await fetch(`http://127.0.0.1:${httpServer.port}/api/v1/item/events`);
     expect(res.status).toBe(404);
-    server.stop(true);
-    await lumora.close();
+    httpServer.stop(true);
+    await astrake.close();
   });
 });

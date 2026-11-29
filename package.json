@@ -1,8 +1,8 @@
 {
-  "name": "lumora-server-workspace",
-  "version": "0.9.1",
+  "name": "astrake-server-workspace",
+  "version": "1.0.0",
   "private": true,
-  "description": "Monorepo workspace for @astrake/lumora-server — Bun + Hono typed API framework.",
+  "description": "Monorepo workspace for @astrake/server — Bun + Hono typed API framework.",
   "author": "Anuvab Chakraborty (https://github.com/madlybong)",
   "packageManager": "bun@1.3.14",
   "workspaces": [
@@ -16,8 +16,8 @@
     "dev": "bun run ./apps/starter/src/index.ts",
     "test": "bun test --jobs=1",
     "cli": "bun run ./packages/core/bin/init.ts",
-    "lumora": "bun run ./packages/core/bin/init.ts",
     "migrate": "bun run ./packages/core/bin/init.ts migrate",
+    "astrake-server": "bun run ./packages/core/bin/init.ts",
     "version:sync": "bun run ./tools/version.ts",
     "version:check": "bun run ./tools/version.ts && git diff --exit-code",
     "changelog": "bun run ./tools/changelog.ts",

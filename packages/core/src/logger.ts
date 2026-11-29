@@ -1,6 +1,6 @@
-import type { DefineResourceResult, ResolvedLumoraConfig } from "./types";
+import type { DefineResourceResult, ResolvedAstrakeConfig } from "./types";
 
-export type LumoraLogLevel = "silent" | "minimal" | "verbose";
+export type AstrakeLogLevel = "silent" | "minimal" | "verbose";
 
 const colors = {
   reset: "\x1b[0m",
@@ -36,8 +36,8 @@ function statusColor(status: number): string {
   return colors.gray;
 }
 
-export class LumoraLogger {
-  constructor(private readonly level: LumoraLogLevel) {}
+export class AstrakeLogger {
+  constructor(private readonly level: AstrakeLogLevel) {}
 
   private write(msg: string) {
     if (this.level !== "silent") {
@@ -45,7 +45,7 @@ export class LumoraLogger {
     }
   }
 
-  banner(config: ResolvedLumoraConfig, resources: DefineResourceResult[]) {
+  banner(config: ResolvedAstrakeConfig, resources: DefineResourceResult[]) {
     if (this.level === "silent") return;
 
     if (this.level === "minimal") {
@@ -55,32 +55,32 @@ export class LumoraLogger {
 
     const width = 46;
     const line = "─".repeat(width);
-    
+
     this.write(`┌${line}┐`);
-    this.write(`│  ${colors.cyan}✦${colors.reset}  ${colors.bold}Lumora${colors.reset}  ·  ${config.name}  ·  ${colors.cyan}${config.mode}${colors.reset}${pad("", width - 20 - config.name.length - config.mode.length)}│`);
+    this.write(`│  ${colors.cyan}✦${colors.reset}  ${colors.bold}Astrake${colors.reset}  ·  ${config.name}  ·  ${colors.cyan}${config.mode}${colors.reset}${pad("", width - 21 - config.name.length - config.mode.length)}│`);
     this.write(`├${line}┤`);
-    
+
     this.write(`│  ${colors.dim}Port${colors.reset}     ${config.server.port}${pad("", width - 12 - String(config.server.port).length)}│`);
     this.write(`│  ${colors.dim}Auth${colors.reset}     ${config.auth.mode}${pad("", width - 12 - config.auth.mode.length)}│`);
-    
+
     const dbStr = `${config.database.client} · ${config.database.url.replace(/^sqlite:\/\//, "")}`;
     this.write(`│  ${colors.dim}DB${colors.reset}       ${dbStr}${pad("", width - 12 - dbStr.length)}│`);
-    
+
     const docsStr = config.docs.enabled ? `http://localhost:${config.server.port}${config.docs.path}` : "disabled";
     this.write(`│  ${colors.dim}Docs${colors.reset}     ${docsStr}${pad("", width - 12 - docsStr.length)}│`);
-    
+
     const pluginsStr = `email ${config.email ? "✓" : "—"}  ai ${config.ai ? "✓" : "—"}`;
-    this.write(`│  ${colors.dim}Plugins${colors.reset}  ${pluginsStr}${pad("", width - 12 - pluginsStr.length + (config.email ? 0 : 0))}│`);
-    
+    this.write(`│  ${colors.dim}Plugins${colors.reset}  ${pluginsStr}${pad("", width - 12 - pluginsStr.length)}│`);
+
     this.write(`├${line}┤`);
     this.write(`│  ${colors.bold}Resources (${resources.length})${colors.reset}${pad("", width - 14 - String(resources.length).length)}│`);
-    
+
     for (const res of resources) {
       const pathStr = `/${config.api.base.replace(/^\//, "")}/${config.api.version.replace(/^\//, "")}/${res.resource.replace(/^\//, "")}`.replace(/\/+/g, "/");
       const methods = `${colors.cyan}GET${colors.reset}  ${colors.green}POST${colors.reset}  ${colors.yellow}PUT${colors.reset}  ${colors.yellow}PATCH${colors.reset}  ${colors.red}DELETE${colors.reset}`;
       this.write(`│    ${pad(pathStr, 16)}  ${methods}${pad("", width - 24 - Math.max(16, pathStr.length))}│`);
     }
-    
+
     this.write(`└${line}┘\n`);
   }
 
@@ -91,9 +91,9 @@ export class LumoraLogger {
     const mColor = methodColor(method);
     const sColor = statusColor(status);
     const reqIdStr = requestId.split("-")[0];
-    
+
     const msg = `  ${icon}  ${mColor}${pad(method, 5)}${colors.reset} ${pad(path, 22)} ${sColor}${pad(String(status), 3)}${colors.reset}  ${pad(String(durationMs) + "ms", 5)} ${colors.dim}[${reqIdStr}]${colors.reset}`;
-    
+
     if (errorMsg) {
       this.write(`${msg}  ${colors.red}${errorMsg}${colors.reset}`);
     } else {

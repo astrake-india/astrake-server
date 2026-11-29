@@ -1,9 +1,9 @@
 import { readdir, readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
-import type { LumoraDatabase, MigrationRecord } from "./db";
-import type { ResolvedLumoraConfig } from "./types";
-import type { LumoraLogger } from "./logger";
+import type { AstrakeDatabase, MigrationRecord } from "./db";
+import type { ResolvedAstrakeConfig } from "./types";
+import type { AstrakeLogger } from "./logger";
 import { backupSqliteDatabase, restoreSqliteBackup } from "./sqlite-backup";
 
 export interface MigrationStatus {
@@ -20,29 +20,20 @@ export interface MigrationApplyResult {
 }
 
 /**
- * LumoraMigrationEngine
+ * AstrakeMigrationEngine
  *
  * Discovers *.sql files in config.migrations.dir (date-prefixed: YYYYMMDD_NNN_description.sql),
  * applies pending migrations in lexicographic order, and records each in the _migrations ledger.
- *
- * Mode behaviour (set via config.migrations.mode or auto-resolved from config.mode):
- *   "auto"   — applies pending migrations on startup whenever:
- *                • the app is starting fresh (no ledger yet), OR
- *                • new .sql files exist that haven't been applied yet (schema changed).
- *              If nothing is pending, startup is instant with no DB writes.
- *   "strict" — fails startup if any pending migrations exist; operator must run
- *              `bun run lumora migrate` explicitly before deploying.
- *   "off"    — skips engine entirely (used in test mode).
  */
-export class LumoraMigrationEngine {
+export class AstrakeMigrationEngine {
   constructor(
-    private readonly db: LumoraDatabase,
-    private readonly config: ResolvedLumoraConfig,
-    private readonly logger?: LumoraLogger
+    private readonly db: AstrakeDatabase,
+    private readonly config: ResolvedAstrakeConfig,
+    private readonly logger?: AstrakeLogger
   ) {}
 
   /**
-   * Mode-aware entry point called by initLumora during startup.
+   * Mode-aware entry point called by initAstrakeServer during startup.
    */
   async run(): Promise<void> {
     const mode = this.config.migrations.mode;
@@ -59,11 +50,10 @@ export class LumoraMigrationEngine {
       return;
     }
 
-    // "strict" — fail startup with a clear action message
     throw new Error(
-      `[lumora] ${pending.length} pending migration(s) detected:\n` +
+      `[astrake] ${pending.length} pending migration(s) detected:\n` +
       pending.map((f) => `  • ${f}`).join("\n") +
-      `\n\nRun the following command before starting the server:\n  bun run lumora migrate`
+      `\n\nRun the following command before starting the server:\n  bun run astrake-server migrate`
     );
   }
 
@@ -83,12 +73,12 @@ export class LumoraMigrationEngine {
         const checksum = sha256(content);
         if (checksum !== appliedMigration.checksum) {
           throw new Error(
-            `[lumora] Migration "${appliedMigration.name}" checksum mismatch (expected ${appliedMigration.checksum}, got ${checksum}). Editing applied migrations is prohibited.`
+            `[astrake] Migration "${appliedMigration.name}" checksum mismatch (expected ${appliedMigration.checksum}, got ${checksum}). Editing applied migrations is prohibited.`
           );
         }
       } else if (!this.config.migrations.allowDowngrade) {
         throw new Error(
-          `[lumora] Forward-only guard failed: Migration "${appliedMigration.name}" was applied to the database, but is missing from the local filesystem. Downgrades are blocked by config.migrations.allowDowngrade.`
+          `[astrake] Forward-only guard failed: Migration "${appliedMigration.name}" was applied to the database, but is missing from the local filesystem. Downgrades are blocked by config.migrations.allowDowngrade.`
         );
       }
     }
@@ -129,7 +119,7 @@ export class LumoraMigrationEngine {
         const existing = appliedMap.get(stem)!;
         const checksum = sha256(content);
         if (checksum !== existing.checksum) {
-          throw new Error(`[lumora] Migration "${stem}" checksum mismatch (expected ${existing.checksum}, got ${checksum}). Editing applied migrations is prohibited.`);
+          throw new Error(`[astrake] Migration "${stem}" checksum mismatch (expected ${existing.checksum}, got ${checksum}). Editing applied migrations is prohibited.`);
         }
         continue;
       }
@@ -139,7 +129,7 @@ export class LumoraMigrationEngine {
       if (this.config.migrations.blockDestructive) {
         const u = content.toUpperCase();
         if (u.includes("DROP TABLE") || u.includes("DROP COLUMN") || u.includes("TRUNCATE") || u.includes("DELETE FROM")) {
-          throw new Error(`[lumora] Destructive operation detected in "${stem}". This is blocked by config.migrations.blockDestructive.`);
+          throw new Error(`[astrake] Destructive operation detected in "${stem}". This is blocked by config.migrations.blockDestructive.`);
         }
       }
 
@@ -166,20 +156,13 @@ export class LumoraMigrationEngine {
             await this.db.connect();
           } catch {}
         }
-        throw new Error(`[lumora] Migration "${stem}" failed: ${errMsg}`);
+        throw new Error(`[astrake] Migration "${stem}" failed: ${errMsg}`);
       }
     }
 
     return results;
   }
 
-  // ─── Private helpers ────────────────────────────────────────────────────
-
-  /**
-   * Discover migrations. If embeddedFiles is provided, return those.
-   * Otherwise, read *.sql files from the migrations directory.
-   * Sorts lexicographically.
-   */
   private async discoverMigrations(): Promise<{ name: string; content: string }[]> {
     if (this.config.migrations.embeddedFiles) {
       const entries = Object.entries(this.config.migrations.embeddedFiles);
@@ -194,10 +177,9 @@ export class LumoraMigrationEngine {
     try {
       entries = await readdir(dir);
     } catch {
-      // Migrations directory does not exist — treat as empty (first boot with no migrations)
       return [];
     }
-    
+
     const fileNames = entries.filter((f) => f.endsWith(".sql")).sort();
     const result: { name: string; content: string }[] = [];
     for (const f of fileNames) {

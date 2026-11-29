@@ -1,32 +1,31 @@
-# Security Policy
+# Security Policy — `@astrake/server`
 
 ## Supported Versions
 
-Only the latest release series of `@astrake/lumora-server` receives security fixes.
+Only the current active release series of `@astrake/server` receives security updates.
 
 | Version | Supported |
-|---------|-----------|
-| v0.2.x  | ✅ (Latest) |
-| < v0.2.0 | ❌ (Legacy) |
+|---|---|
+| `1.0.x` | ✅ Supported (Current) |
+| `0.9.x` | ❌ Deprecated (`@astrake/lumora-server` EOL) |
+| `< 0.9.0` | ❌ End of Life / Unsupported |
 
 > [!NOTE]
-> Major security patches and protocol hardening (such as mandatory server-side JWT expiration `exp` validation, safe `hidden` field data stripping, and explicit RBAC authorization) are built natively into version `v0.2.x` and later. Older legacy versions (e.g. `0.1.7`) are deprecated and no longer supported.
+> `@astrake/server` `1.0.0+` includes constant-time token and JWT HMAC signature verification, enforced JWT expiration (`exp`) checks, production guardrails blocking `auth.mode: "disabled"` and destructive migrations, fail-closed SSE/WebSocket auth and `permissions.scope` / `allowRecord` enforcement across CRUD, bulk, and CSV export endpoints, sandboxed upload serving (`Content-Security-Policy: sandbox`), baseline security headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `X-Request-Id`), SHA-256 hash-chained audit logs, and Sigstore build provenance via npm OIDC Trusted Publishing.
 
 ## Reporting a Vulnerability
 
 **Please do not report security vulnerabilities via public GitHub issues.**
 
-If you discover a security vulnerability in `@astrake/lumora-server`, please disclose it
-responsibly by opening a [GitHub Security Advisory](https://github.com/madlybong/LumoraServer/security/advisories/new)
-or reaching out directly via the author's GitHub profile at https://github.com/madlybong.
+Report vulnerabilities privately by opening a [GitHub Security Advisory](https://github.com/astrake-india/astrake-server/security/advisories/new) or contacting the maintainer via https://github.com/madlybong.
 
-### What to include
+### What to Include
 
 - A clear description of the vulnerability and its potential impact.
-- Steps to reproduce the issue or a minimal proof-of-concept.
-- Any suggested mitigations or fixes, if known.
+- Minimal reproduction steps or a proof-of-concept.
+- Any suggested mitigations or patches, if available.
 
-### Response timeline
+### Response Timeline
 
 - **Acknowledgement:** within 72 hours of a valid report.
 - **Status update:** within 14 days.
@@ -34,17 +33,12 @@ or reaching out directly via the author's GitHub profile at https://github.com/m
 
 ## Disclosure Policy
 
-This project follows a **coordinated disclosure** model. Public disclosure of the
-vulnerability details will be made only after a fix has been released, or after the
-90-day deadline has elapsed — whichever comes first.
+This project follows **coordinated disclosure**. Public details are published only after a fix has been released or after 90 days have elapsed, whichever comes first.
 
 ## No Bounty Program
 
-This is a personal open-source project maintained by a single author. There is no
-bug bounty program. Responsible reporters will be credited in the release notes.
+This is an independent open-source project maintained by a single author; there is no bug bounty program. Responsible reporters are credited in release notes upon request.
 
 ## Disclaimer
 
-`@astrake/lumora-server` is provided "as is" without warranty of any kind.
-The author accepts no liability for security incidents arising from the use of this
-software. See [docs/LEGAL.md](./docs/LEGAL.md) for the full disclaimer.
+`@astrake/server` is provided "as is" without warranty of any kind. See [docs/LEGAL.md](./docs/LEGAL.md) for the full warranty disclaimer and legal notice.

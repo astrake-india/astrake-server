@@ -2,10 +2,10 @@ import { describe, expect, test, beforeAll, afterAll } from "bun:test";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { initLumora } from "../src/runtime";
-import type { LumoraInstance } from "../src/types";
+import { initAstrakeServer } from "../src/runtime";
+import type { AstrakeInstance } from "../src/types";
 
-let lumora: LumoraInstance;
+let server: AstrakeInstance;
 
 const PRODUCT_RESOURCE_TS = `export default {
   resource: "product",
@@ -24,12 +24,12 @@ const PRODUCT_RESOURCE_TS = `export default {
 };`;
 
 beforeAll(async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "lumora-computed-"));
+  const root = await mkdtemp(path.join(os.tmpdir(), "astrake-computed-"));
   const routesDir = path.join(root, "routes");
   await mkdir(routesDir, { recursive: true });
   await writeFile(path.join(routesDir, "product.ts"), PRODUCT_RESOURCE_TS);
 
-  lumora = await initLumora({
+  server = await initAstrakeServer({
     name: "computed-test",
     mode: "development",
     api: { base: "/api", version: "v1" },
@@ -40,13 +40,13 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await lumora?.close();
+  await server?.close();
 });
 
 describe("Computed fields (LS-1)", () => {
   test("computed fields are not stored in DB — raw create returns no computed keys", async () => {
     // Use the HTTP API to test end-to-end
-    const res = await lumora.app.request("/api/v1/product", {
+    const res = await server.app.request("/api/v1/product", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ name: "Gold Ring", price: 5000 }),
@@ -60,7 +60,7 @@ describe("Computed fields (LS-1)", () => {
   });
 
   test("GET list returns computed fields alongside stored fields", async () => {
-    const res = await lumora.app.request("/api/v1/product");
+    const res = await server.app.request("/api/v1/product");
     const json = await res.json() as { data: Array<Record<string, unknown>> };
     expect(res.status).toBe(200);
     expect(json.data.length).toBeGreaterThan(0);
@@ -74,13 +74,13 @@ describe("Computed fields (LS-1)", () => {
 
   test("GET single record returns computed fields", async () => {
     // Create a product first
-    const createRes = await lumora.app.request("/api/v1/product", {
+    const createRes = await server.app.request("/api/v1/product", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ name: "Diamond Pendant", price: 25000 }),
     });
     const { data: created } = await createRes.json() as { data: { id: string; price: number } };
-    const res = await lumora.app.request(`/api/v1/product/${created.id}`);
+    const res = await server.app.request(`/api/v1/product/${created.id}`);
     const json = await res.json() as { data: Record<string, unknown> };
     expect(res.status).toBe(200);
     expect(json.data.price_with_tax).toBeCloseTo(25000 * 1.18, 0);

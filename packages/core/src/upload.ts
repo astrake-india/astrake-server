@@ -1,16 +1,9 @@
-/**
- * LS-3: File Upload / Media Attachments
- *
- * Handles multipart/form-data file uploads for resources that declare `file` or `file[]` fields.
- * Zero external dependencies — uses Hono's parseBody, Bun.write, and node:path only.
- */
-
 import path from "node:path";
 import { mkdir } from "node:fs/promises";
 import type { Context } from "hono";
-import type { DefineResourceResult, ResolvedLumoraConfig } from "./types";
+import type { DefineResourceResult, ResolvedAstrakeConfig } from "./types";
 
-const DEFAULT_SERVE_AT = "/__lumora/uploads";
+const DEFAULT_SERVE_AT = "/__astrake/uploads";
 
 /**
  * Parse a human-readable size string (e.g. "10MB") into bytes.
@@ -38,24 +31,18 @@ export function hasFileFields(resource: DefineResourceResult): boolean {
 
 /**
  * Handle multipart/form-data upload for a resource request.
- *
- * Validates MIME types and file sizes per field options.
- * Writes accepted files to `config.upload.dir` using `Bun.write`.
- * Returns a map of { fieldName → URL string (or URL[] for file[] fields) }.
  */
 export async function handleFileUpload(
   c: Context,
   resource: DefineResourceResult,
-  config: ResolvedLumoraConfig
+  config: ResolvedAstrakeConfig
 ): Promise<Record<string, string | string[]>> {
   const uploadDir = config.upload?.dir ?? "./uploads";
   const serveAt = config.upload?.serveAt ?? DEFAULT_SERVE_AT;
 
-  // Parse multipart body — all: true collects arrays for multi-file inputs
   const body = await c.req.parseBody({ all: true });
   const fileMap: Record<string, string | string[]> = {};
 
-  // Ensure the upload directory exists
   await mkdir(uploadDir, { recursive: true });
 
   for (const [fieldName, field] of Object.entries(resource.fields)) {
@@ -71,14 +58,12 @@ export async function handleFileUpload(
     const saved: string[] = [];
 
     for (const file of files.slice(0, maxCount)) {
-      // Skip non-File values (text fields in the multipart body)
       if (!(file instanceof File)) continue;
 
-      // Validate MIME type / extension
       if (opts.accept && opts.accept.length > 0) {
         const accepted = opts.accept.some((pattern) => {
           if (pattern.endsWith("/*")) {
-            return file.type.startsWith(pattern.slice(0, -2));
+            return file.type.startsWith(pattern.slice(0, -1));
           }
           if (pattern.startsWith(".")) {
             return file.name.toLowerCase().endsWith(pattern.toLowerCase());
@@ -90,12 +75,10 @@ export async function handleFileUpload(
         }
       }
 
-      // Validate file size
       if (file.size > maxSizeBytes) {
         throw new Error(`File "${file.name}" (${file.size} bytes) exceeds max size of "${opts.maxSize}" for field "${fieldName}"`);
       }
 
-      // Generate a unique filename preserving the original extension
       const ext = path.extname(file.name);
       const filename = `${crypto.randomUUID()}${ext}`;
       const filePath = path.join(uploadDir, filename);
@@ -104,7 +87,6 @@ export async function handleFileUpload(
       saved.push(`${serveAt}/${filename}`);
     }
 
-    // For file[]: return array; for file: return single string
     fileMap[fieldName] = field.type === "file[]" ? saved : (saved[0] ?? "");
   }
 
@@ -112,11 +94,11 @@ export async function handleFileUpload(
 }
 
 /**
- * Serve a single uploaded file by filename from the upload directory.
- * Returns a Response with the file contents, or 404 if not found.
+ * Serve a single uploaded file by filename from the upload directory with safe sandbox headers.
  */
 export async function serveUploadedFile(filename: string, uploadDir: string): Promise<Response> {
-  const filePath = path.join(uploadDir, path.basename(filename));
+  const safeName = path.basename(filename).replace(/["\r\n]/g, "");
+  const filePath = path.join(uploadDir, safeName);
   const file = Bun.file(filePath);
   if (!(await file.exists())) {
     return new Response(JSON.stringify({ ok: false, error: "File not found" }), {
@@ -124,5 +106,11 @@ export async function serveUploadedFile(filename: string, uploadDir: string): Pr
       headers: { "Content-Type": "application/json" }
     });
   }
-  return new Response(file);
+  return new Response(file, {
+    headers: {
+      "Content-Security-Policy": "sandbox; default-src 'none'",
+      "X-Content-Type-Options": "nosniff",
+      "Content-Disposition": `attachment; filename="${safeName}"`
+    }
+  });
 }

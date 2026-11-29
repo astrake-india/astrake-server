@@ -1,7 +1,7 @@
 /**
  * changelog.ts
  *
- * Automated changelog generator for @astrake/lumora-server.
+ * Automated changelog generator for @astrake/server.
  * Reads VERSION, inspects git log since the last tag, groups commits
  * by conventional-commit prefix, and prepends a new section to CHANGELOG.md.
  *

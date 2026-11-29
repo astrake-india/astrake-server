@@ -1,11 +1,12 @@
-# Legal Notice — `@astrake/lumora-server`
+# Legal Notice — `@astrake/server`
 
-## Copyright
+## Copyright & Identifiers
 
 Copyright (c) 2026 Anuvab Chakraborty  
 GitHub: https://github.com/madlybong  
-Package: https://www.npmjs.com/package/@astrake/lumora-server  
-Repository: https://github.com/madlybong/LumoraServer
+Package: https://www.npmjs.com/package/@astrake/server  
+Repository: https://github.com/astrake-india/astrake-server  
+Documentation: https://astrake.com/developers/astrake-server/
 
 ---
 
@@ -20,12 +21,11 @@ See the [LICENSE](../LICENSE) file in the repository root for the full license t
 
 THIS SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE, AND NON-INFRINGEMENT.
-
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
-DAMAGES, OR OTHER LIABILITY — WHETHER IN AN ACTION OF CONTRACT, TORT, OR
-OTHERWISE — ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
-USE OR OTHER DEALINGS IN THE SOFTWARE.
+FITNESS FOR A PARTICULAR PURPOSE, AND NON-INFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY — WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 **The author, Anuvab Chakraborty, accepts no responsibility for:**
 
@@ -40,44 +40,31 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ## No Affiliation
 
-`@astrake/lumora-server` is an independent open-source project.
-
-It is **not** affiliated with, endorsed by, or sponsored by:
-- Bun (Oven, Inc.)
-- Hono (or its maintainers)
-- Any other framework, library, or service referenced in its documentation.
-
-All third-party trademarks, logos, and brand names remain the property of their
-respective owners.
+`@astrake/server` is an independent open-source project and is **not** affiliated with, endorsed by, or sponsored by Oven, Inc. (Bun), Hono, Zod, Nodemailer, or any other third-party project or vendor referenced in documentation.
 
 ---
 
 ## Trademark Notice
 
-"Lumora" and "Astrake" are identifiers used by the author (Anuvab Chakraborty) for
-this open-source project. They do not represent a registered trademark or a formally
-incorporated legal entity unless stated otherwise in a separate official notice.
+"Astrake" and "Lumora" are identifiers used by the author (Anuvab Chakraborty) for this open-source project and do not represent a registered trademark or incorporated legal entity unless stated otherwise in an official notice.
 
 ---
 
 ## Contributing
 
-By submitting a pull request or contribution to this repository, you agree that your
-contribution is made under the same MIT License that covers this project. You warrant
-that you have the right to submit the contribution and that it does not infringe any
-third-party intellectual property rights.
+By submitting a pull request or contribution to this repository, you agree that your contribution is licensed under the same MIT License and warrant that you have the right to submit it without infringing third-party intellectual property rights.
 
 ---
 
 ## Third-Party Acknowledgements
 
-This project is built with and depends on the following open-source software:
-
-| Package | License |
-|---------|---------|
+| Package / Runtime | License |
+|---|---|
 | [Bun](https://bun.sh) | MIT |
 | [Hono](https://hono.dev) | MIT |
+| [@hono/zod-openapi](https://github.com/honojs/middleware) | MIT |
+| [Zod](https://zod.dev) | MIT |
+| [Nodemailer](https://nodemailer.com) | MIT-0 |
 | [TypeScript](https://www.typescriptlang.org) | Apache-2.0 |
 
-For a complete list of dependencies and their licenses, inspect `packages/core/package.json`
-and the `bun.lock` file in the repository root.
+For exact resolved versions and transitive dependencies, inspect [`packages/core/package.json`](../packages/core/package.json) and [`bun.lock`](../bun.lock).

@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS `todos` (
 
 CREATE TABLE IF NOT EXISTS `tags` (
   `id` VARCHAR(191) PRIMARY KEY,
-  `name` TEXT NOT NULL UNIQUE,
+  `name` VARCHAR(255) NOT NULL UNIQUE,
   `color` TEXT,
   `created_at` TEXT NOT NULL,
   `updated_at` TEXT NOT NULL

@@ -1,4 +1,4 @@
-import { defineResource } from "@astrake/lumora-server";
+import { defineResource } from "@astrake/server";
 
 export default defineResource({
   resource: "todos",

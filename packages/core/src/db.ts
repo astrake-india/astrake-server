@@ -1,10 +1,9 @@
 import { SQL } from "bun";
 import type {
   DefineResourceResult,
-  LumoraDatabaseConfig,
-  LumoraEventMap,
+  AstrakeDatabaseConfig,
+  AstrakeEventMap,
   RequestAudit,
-  ResourceEventPayload,
   ResourceField,
   TransactionEventPayload,
   TypedEventEmitter,
@@ -12,7 +11,7 @@ import type {
   AuditChainVerifyResult,
   BulkResult
 } from "./types";
-import { LumoraDuplicateError } from "./types";
+import { AstrakeDuplicateError } from "./types";
 
 export interface MigrationRecord {
   id: number;
@@ -28,11 +27,10 @@ interface ListOptions {
   cursor?: string;
   page: number;
   pageSize: number;
-  // LS-9: scope injection — adds a non-bypassable WHERE clause for store-scoped resources
   scope?: { field: string; value: unknown };
 }
 
-type DbClient = LumoraDatabaseConfig["client"];
+type DbClient = AstrakeDatabaseConfig["client"];
 
 function quoteIdentifier(client: DbClient, identifier: string): string {
   const safe = identifier.replace(/[`"]/g, "");
@@ -62,10 +60,10 @@ function sqlTextType(client: DbClient, field: ResourceField): string {
       return client === "mysql" ? "DATETIME" : "TEXT";
     case "file":
     case "file[]":
-      return "TEXT"; // stored as URL string
+      return "TEXT";
     case "string":
     default:
-      return "TEXT";
+      return client === "mysql" && (field.unique || field.indexed) ? "VARCHAR(255)" : "TEXT";
   }
 }
 
@@ -108,11 +106,8 @@ function normalizeRecord(record: Record<string, unknown>, resource: DefineResour
           normalized[fieldName] = raw;
         }
       } else {
-        normalized[fieldName] = raw; // already parsed (PostgreSQL JSONB native)
+        normalized[fieldName] = raw;
       }
-    } else if (field.type === "file" || field.type === "file[]") {
-      // Pass through as-is — stored as URL string(s)
-      normalized[fieldName] = raw;
     } else {
       normalized[fieldName] = raw;
     }
@@ -126,7 +121,6 @@ function buildWhereClause(client: DbClient, resource: DefineResourceResult, filt
   const filterable = new Set(resource.query?.filterable ?? Object.keys(resource.fields).filter((key) => resource.fields[key]!.filterable));
   const clauses: string[] = [];
 
-  // RFC-09: Built-in delta query (?since=<ISO-timestamp>)
   const since = filters.get("since");
   if (since) {
     clauses.push(`${quoteIdentifier(client, "updated_at")} > ${escapeValue(client, since)}`);
@@ -311,13 +305,13 @@ function computeAuditChainHash(params: {
   return sha256Hex(payload);
 }
 
-export class LumoraDatabase {
+export class AstrakeDatabase {
   readonly sql: SQL;
   tenantId?: string;
 
   constructor(
-    public readonly config: LumoraDatabaseConfig,
-    private readonly events: TypedEventEmitter<LumoraEventMap>,
+    public readonly config: AstrakeDatabaseConfig,
+    private readonly events: TypedEventEmitter<AstrakeEventMap>,
     public readonly multiTenancy?: { enabled: boolean; tenantIdField: string }
   ) {
     if (config.client === "postgresql") {
@@ -391,8 +385,8 @@ export class LumoraDatabase {
     await this.sql.close();
   }
 
-  scoped(tenantId: string): LumoraDatabase {
-    const clone = Object.create(this) as LumoraDatabase;
+  scoped(tenantId: string): AstrakeDatabase {
+    const clone = Object.create(this) as AstrakeDatabase;
     clone.tenantId = tenantId;
     return clone;
   }
@@ -415,7 +409,7 @@ export class LumoraDatabase {
     const countQuery = this.sql`SELECT COUNT(*) as total FROM (${fragment}) AS sub`;
     const countResult = (await countQuery) as { total: number | string }[];
     const total = Number(countResult[0]?.total ?? 0);
-    
+
     let orderClause = this.sql``;
     if (opts.sort && opts.sortAllowList?.length) {
       const isDesc = opts.sort.startsWith("-");
@@ -424,12 +418,12 @@ export class LumoraDatabase {
         orderClause = isDesc ? this.sql` ORDER BY ${this.sql(field)} DESC` : this.sql` ORDER BY ${this.sql(field)} ASC`;
       }
     }
-    
+
     const dataQuery = this.sql`SELECT * FROM (${fragment}) AS sub ${orderClause} LIMIT ${opts.pageSize} OFFSET ${offset}`;
     const data = (await dataQuery) as T[];
     const totalPages = opts.pageSize > 0 ? Math.ceil(total / opts.pageSize) : 0;
     const hasNextPage = opts.page < totalPages;
-    
+
     return { total, page: opts.page, pageSize: opts.pageSize, totalPages, hasNextPage, data };
   }
 
@@ -440,12 +434,12 @@ export class LumoraDatabase {
       schemaPrefix = `"${this.config.schema}".`;
     }
     const table = schemaPrefix + quoteIdentifier(this.config.client, tableName);
-    
+
     const fieldLines = Object.entries(resource.fields).map(([name, field]) => {
       const suffix = field.required ? " NOT NULL" : "";
       return `${quoteIdentifier(this.config.client, name)} ${sqlTextType(this.config.client, field)}${suffix}`;
     });
-    
+
     let ddl: string;
     if (this.config.client === "postgresql") {
       ddl = [
@@ -493,7 +487,6 @@ export class LumoraDatabase {
       const op = order === "desc" ? "<" : ">";
       where.push(`id ${op} ${escapeValue(this.config.client, options.cursor)}`);
     }
-    // LS-9: inject scope as a non-bypassable WHERE condition (cannot be overridden by user filters)
     if (options.scope) {
       where.push(`${quoteIdentifier(this.config.client, options.scope.field)} = ${escapeValue(this.config.client, options.scope.value)}`);
     }
@@ -503,13 +496,13 @@ export class LumoraDatabase {
     }
     const clause = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
     const sort = buildSortClause(this.config.client, resource, options.sort);
-    
+
     let limitOffset = `LIMIT ${options.pageSize}`;
     if (!options.cursor) {
       const offset = (options.page - 1) * options.pageSize;
       limitOffset += ` OFFSET ${offset}`;
     }
-    
+
     const select = buildSelectClause(this.config.client, resource);
     const dataQuery = `SELECT ${select} FROM ${table} ${clause} ${sort} ${limitOffset}`;
     const countQuery = `SELECT COUNT(*) as total FROM ${table} ${clause}`;
@@ -526,7 +519,6 @@ export class LumoraDatabase {
       nextCursor: items.length > 0 ? (items[items.length - 1]?.id as string) : undefined
     };
   }
-
 
   async get(resource: DefineResourceResult, id: string): Promise<Record<string, unknown> | null> {
     let schemaPrefix = "";
@@ -546,7 +538,7 @@ export class LumoraDatabase {
   async create(
     resource: DefineResourceResult,
     input: Record<string, unknown>,
-    audit?: RequestAudit
+    _audit?: RequestAudit
   ): Promise<Record<string, unknown>> {
     let schemaPrefix = "";
     if (this.config.client === "postgresql" && this.config.schema && this.config.schema !== "public") {
@@ -584,7 +576,7 @@ export class LumoraDatabase {
       this.events.emit("db:transaction:rollback", { ...tx, error: String(error) });
       const errStr = String(error);
       if (errStr.includes("UNIQUE constraint failed") || errStr.includes("duplicate key value violates unique constraint") || errStr.includes("Duplicate entry")) {
-        throw new LumoraDuplicateError("Duplicate value for unique field.");
+        throw new AstrakeDuplicateError("Duplicate value for unique field.");
       }
       throw error;
     }
@@ -594,7 +586,7 @@ export class LumoraDatabase {
     resource: DefineResourceResult,
     id: string,
     input: Record<string, unknown>,
-    audit?: RequestAudit
+    _audit?: RequestAudit
   ): Promise<Record<string, unknown> | null> {
     const existing = await this.get(resource, id);
     if (!existing) {
@@ -611,7 +603,7 @@ export class LumoraDatabase {
       .map(([key, value]) => `${quoteIdentifier(this.config.client, key)} = ${escapeValue(this.config.client, value, resource.fields[key])}`)
       .concat(`${quoteIdentifier(this.config.client, "updated_at")} = ${escapeValue(this.config.client, updatedAt)}`)
       .join(", ");
-    
+
     const tenantClause = (this.multiTenancy?.enabled && this.tenantId)
       ? ` AND ${quoteIdentifier(this.config.client, this.multiTenancy.tenantIdField ?? "tenant_id")} = ${escapeValue(this.config.client, this.tenantId)}`
       : "";
@@ -634,13 +626,13 @@ export class LumoraDatabase {
       this.events.emit("db:transaction:rollback", { ...tx, error: String(error) });
       const errStr = String(error);
       if (errStr.includes("UNIQUE constraint failed") || errStr.includes("duplicate key value violates unique constraint") || errStr.includes("Duplicate entry")) {
-        throw new LumoraDuplicateError("Duplicate value for unique field.");
+        throw new AstrakeDuplicateError("Duplicate value for unique field.");
       }
       throw error;
     }
   }
 
-  async delete(resource: DefineResourceResult, id: string, audit?: RequestAudit): Promise<Record<string, unknown> | null> {
+  async delete(resource: DefineResourceResult, id: string, _audit?: RequestAudit): Promise<Record<string, unknown> | null> {
     const existing = await this.get(resource, id);
     if (!existing) {
       return null;
@@ -734,7 +726,7 @@ export class LumoraDatabase {
     if (this.config.client === "postgresql" && this.config.schema && this.config.schema !== "public") {
       schemaPrefix = `"${this.config.schema}".`;
     }
-    const table = this.config.client === "postgresql" ? `${schemaPrefix}"lumora_cron_log"` : "`lumora_cron_log`";
+    const table = this.config.client === "postgresql" ? `${schemaPrefix}"_astrake_cron_log"` : "`_astrake_cron_log`";
     if (this.config.client === "postgresql") {
       await this.sql.unsafe(`
         CREATE TABLE IF NOT EXISTS ${table} (
@@ -743,6 +735,17 @@ export class LumoraDatabase {
           executed_at TIMESTAMPTZ NOT NULL,
           duration_ms INTEGER NOT NULL,
           status TEXT NOT NULL CHECK (status IN ('success', 'failed')),
+          error_message TEXT
+        );
+      `);
+    } else if (this.config.client === "mysql") {
+      await this.sql.unsafe(`
+        CREATE TABLE IF NOT EXISTS ${table} (
+          id BIGINT AUTO_INCREMENT PRIMARY KEY,
+          task_name TEXT NOT NULL,
+          executed_at TEXT NOT NULL,
+          duration_ms INTEGER NOT NULL,
+          status VARCHAR(32) NOT NULL,
           error_message TEXT
         );
       `);
@@ -765,7 +768,7 @@ export class LumoraDatabase {
     if (this.config.client === "postgresql" && this.config.schema && this.config.schema !== "public") {
       schemaPrefix = `"${this.config.schema}".`;
     }
-    const table = this.config.client === "postgresql" ? `${schemaPrefix}"lumora_cron_log"` : "`lumora_cron_log`";
+    const table = this.config.client === "postgresql" ? `${schemaPrefix}"_astrake_cron_log"` : "`_astrake_cron_log`";
     const now = new Date().toISOString();
     const status = error ? "failed" : "success";
     const errorMsg = error ? escapeValue(this.config.client, String(error)) : "NULL";
@@ -841,7 +844,7 @@ export class LumoraDatabase {
   }
 
   /**
-   * RFC-05: Verify cryptographic SHA-256 hash chain integrity of `_audit_logs`.
+   * Verify cryptographic SHA-256 hash chain integrity of `_audit_logs`.
    */
   async verifyAuditChain(tenantId?: string): Promise<AuditChainVerifyResult> {
     let schemaPrefix = "";
@@ -907,7 +910,6 @@ export class LumoraDatabase {
     return { valid: true, checkedCount };
   }
 
-  // LS-2: Internal helpers for relation resolution (bypass filterable restriction)
   async getByField(
     resource: DefineResourceResult,
     field: string,
@@ -947,7 +949,7 @@ export class LumoraDatabase {
     return rows.map((row) => normalizeRecord(row, resource));
   }
 
-  /** Batch fetch by primary key. Returns id → normalized record map. O(1) queries regardless of list size. */
+  /** Batch fetch by primary key. Returns id -> normalized record map. */
   async getByIds(
     resource: DefineResourceResult,
     ids: string[]
@@ -960,9 +962,7 @@ export class LumoraDatabase {
     const table  = schemaPrefix + quoteIdentifier(this.config.client, resource.table ?? resource.resource);
     const select = buildSelectClause(this.config.client, resource);
     const inList = [...new Set(ids)].map(id => escapeValue(this.config.client, id)).join(", ");
-    
-    // For tenancy, we technically should include tenant checks here too for safety, 
-    // but the caller list already filtered by tenant. Still, adding for consistency.
+
     const tenantClause = (this.multiTenancy?.enabled && this.tenantId)
       ? ` AND ${quoteIdentifier(this.config.client, this.multiTenancy.tenantIdField ?? "tenant_id")} = ${escapeValue(this.config.client, this.tenantId)}`
       : "";
@@ -978,7 +978,7 @@ export class LumoraDatabase {
     return result;
   }
 
-  /** Batch fetch by FK field — returns all rows where field IN (values). Used for hasMany batch resolution. */
+  /** Batch fetch by FK field — returns all rows where field IN (values). */
   async listByIds(
     resource: DefineResourceResult,
     field: string,
@@ -992,7 +992,7 @@ export class LumoraDatabase {
     const table  = schemaPrefix + quoteIdentifier(this.config.client, resource.table ?? resource.resource);
     const select = buildSelectClause(this.config.client, resource);
     const inList = [...new Set(values)].map(v => escapeValue(this.config.client, v)).join(", ");
-    
+
     const tenantClause = (this.multiTenancy?.enabled && this.tenantId)
       ? ` AND ${quoteIdentifier(this.config.client, this.multiTenancy.tenantIdField ?? "tenant_id")} = ${escapeValue(this.config.client, this.tenantId)}`
       : "";
@@ -1003,11 +1003,10 @@ export class LumoraDatabase {
     return rows.map(row => normalizeRecord(row, resource));
   }
 
-  // LS-4: Bulk create with optional transaction wrapping
   async createBulk(
     resource: DefineResourceResult,
     inputs: Record<string, unknown>[],
-    audit?: RequestAudit
+    _audit?: RequestAudit
   ): Promise<BulkResult[]> {
     if (inputs.length === 0) return [];
 
@@ -1022,9 +1021,8 @@ export class LumoraDatabase {
     }
     const table = schemaPrefix + quoteIdentifier(this.config.client, resource.table ?? resource.resource);
     const now = new Date().toISOString();
-    const transactional = resource.bulk?.transactional !== false; // default true
+    const transactional = resource.bulk?.transactional !== false;
 
-    // Prepare all records and their INSERT queries
     const prepared: { record: Record<string, unknown>; query: string }[] = inputs.map((input) => {
       const id = crypto.randomUUID();
       const record = { id, ...input, created_at: now, updated_at: now };
@@ -1052,11 +1050,9 @@ export class LumoraDatabase {
         }));
       } catch (error) {
         this.events.emit("db:transaction:rollback", { ...tx, error: String(error) });
-        // Entire batch failed — return error for all
         return inputs.map(() => ({ success: false, error: String(error) }));
       }
     } else {
-      // Non-transactional: attempt each independently
       const results: BulkResult[] = [];
       for (const { record, query } of prepared) {
         const tx = buildTransactionPayload(resource, "create", query);
@@ -1077,7 +1073,7 @@ export class LumoraDatabase {
   async updateBulk(
     resource: DefineResourceResult,
     inputs: Record<string, unknown>[],
-    audit?: RequestAudit
+    _audit?: RequestAudit
   ): Promise<BulkResult[]> {
     if (inputs.length === 0) return [];
 
@@ -1091,7 +1087,6 @@ export class LumoraDatabase {
       ? ` AND ${quoteIdentifier(this.config.client, this.multiTenancy.tenantIdField ?? "tenant_id")} = ${escapeValue(this.config.client, this.tenantId)}`
       : "";
 
-    // Prepare all queries
     const prepared: { id: string; query: string }[] = inputs.map((input) => {
       const id = String(input.id);
       const updatedAt = new Date().toISOString();
@@ -1100,7 +1095,7 @@ export class LumoraDatabase {
         .map(([key, value]) => `${quoteIdentifier(this.config.client, key)} = ${escapeValue(this.config.client, value, resource.fields[key])}`)
         .concat(`${quoteIdentifier(this.config.client, "updated_at")} = ${escapeValue(this.config.client, updatedAt)}`)
         .join(", ");
-      
+
       const query = `UPDATE ${table} SET ${assignments} WHERE id = ${escapeValue(this.config.client, id)}${tenantClause}`;
       return { id, query };
     });
@@ -1145,7 +1140,7 @@ export class LumoraDatabase {
   async deleteBulk(
     resource: DefineResourceResult,
     ids: string[],
-    audit?: RequestAudit
+    _audit?: RequestAudit
   ): Promise<BulkResult[]> {
     if (ids.length === 0) return [];
 
@@ -1200,14 +1195,7 @@ export class LumoraDatabase {
     }
   }
 
-  // ─── Migration Seam ──────────────────────────────────────────────────────
-
-  /**
-   * Create the _migrations ledger table if it does not exist.
-   * Called once by LumoraMigrationEngine before any ledger reads.
-   */
   async ensureMigrationsTable(): Promise<void> {
-    const isMySQL = this.config.client === "mysql";
     let schemaPrefix = "";
     if (this.config.client === "postgresql" && this.config.schema && this.config.schema !== "public") {
       schemaPrefix = `"${this.config.schema}".`;
@@ -1235,9 +1223,6 @@ export class LumoraDatabase {
     await this.sql.unsafe(ddl);
   }
 
-  /**
-   * Return all applied migrations ordered by id (insertion order).
-   */
   async getAppliedMigrations(): Promise<MigrationRecord[]> {
     let schemaPrefix = "";
     if (this.config.client === "postgresql" && this.config.schema && this.config.schema !== "public") {
@@ -1250,9 +1235,6 @@ export class LumoraDatabase {
     return rows.map((r) => ({ ...r, id: Number(r.id) }));
   }
 
-  /**
-   * Record a successfully applied migration in the ledger.
-   */
   async recordMigration(name: string, checksum: string): Promise<void> {
     const applied_at = new Date().toISOString();
     let schemaPrefix = "";

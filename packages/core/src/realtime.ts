@@ -1,9 +1,11 @@
 import { verifyJwtToken } from "./auth";
-import type { ResourceEventPayload, LumoraRealtime, SseAuthOptions } from "./types";
+import type { ResourceEventPayload, AstrakeRealtime, SseAuthOptions } from "./types";
 import type { Context } from "hono";
 
+const textEncoder = new TextEncoder();
+
 interface SseClient {
-  controller: ReadableStreamDefaultController<string>;
+  controller: ReadableStreamDefaultController<Uint8Array>;
   tenantId?: string;
   scope?: { field: string; value: unknown };
   heartbeatTimer?: ReturnType<typeof setInterval>;
@@ -50,7 +52,7 @@ function matchesClientFilter(
   return true;
 }
 
-export class LumoraRealtimeHub implements LumoraRealtime {
+export class AstrakeRealtimeHub implements AstrakeRealtime {
   private readonly listeners = new Map<string, Set<(payload: ResourceEventPayload) => void>>();
   private readonly sseClients = new Map<string, Set<SseClient>>();
   private readonly sockets = new Map<string, Set<SocketLike>>();
@@ -96,7 +98,7 @@ export class LumoraRealtimeHub implements LumoraRealtime {
     for (const client of this.sseClients.get(payload.resource) ?? new Set()) {
       if (matchesClientFilter(client, payload.tenantId, payload.record)) {
         try {
-          client.controller.enqueue(encoded);
+          client.controller.enqueue(textEncoder.encode(encoded));
         } catch {
           this.removeSseClient(payload.resource, client);
         }
@@ -112,7 +114,6 @@ export class LumoraRealtimeHub implements LumoraRealtime {
     }
   }
 
-  // LS-7: broadcast a custom event to all clients on a specific topic (non-CRUD)
   broadcast(topic: string, data: unknown): void {
     const seq = ++this.eventSeq;
     const encoded = `id: ${seq}\nevent: message\ndata: ${JSON.stringify({ topic, data })}\n\n`;
@@ -121,7 +122,7 @@ export class LumoraRealtimeHub implements LumoraRealtime {
 
     for (const client of this.sseClients.get(topic) ?? new Set()) {
       try {
-        client.controller.enqueue(encoded);
+        client.controller.enqueue(textEncoder.encode(encoded));
       } catch {
         this.removeSseClient(topic, client);
       }
@@ -131,7 +132,7 @@ export class LumoraRealtimeHub implements LumoraRealtime {
     }
     for (const client of this.sseClients.get("*") ?? new Set()) {
       try {
-        client.controller.enqueue(encoded);
+        client.controller.enqueue(textEncoder.encode(encoded));
       } catch {
         this.removeSseClient("*", client);
       }
@@ -141,7 +142,6 @@ export class LumoraRealtimeHub implements LumoraRealtime {
     }
   }
 
-  // RFC-06: Broadcast an event strictly isolated to a specific tenant's channel
   publishToTenant(tenantId: string, topic: string, data: unknown): void {
     const seq = ++this.eventSeq;
     const channel = `tenant:${tenantId}:${topic}`;
@@ -152,11 +152,10 @@ export class LumoraRealtimeHub implements LumoraRealtime {
     this.recordReplay(channel, { id: seq, encoded, tenantId });
     this.recordReplay(topic, { id: seq, encoded, tenantId });
 
-    // 1. Dedicated tenant channel subscribers
     for (const ch of [channel, wildcardChannel]) {
       for (const client of this.sseClients.get(ch) ?? new Set()) {
         try {
-          client.controller.enqueue(encoded);
+          client.controller.enqueue(textEncoder.encode(encoded));
         } catch {
           this.removeSseClient(ch, client);
         }
@@ -166,12 +165,11 @@ export class LumoraRealtimeHub implements LumoraRealtime {
       }
     }
 
-    // 2. Topic or wildcard subscribers that match this tenantId
     for (const ch of [topic, "*"]) {
       for (const client of this.sseClients.get(ch) ?? new Set()) {
         if (client.tenantId === tenantId) {
           try {
-            client.controller.enqueue(encoded);
+            client.controller.enqueue(textEncoder.encode(encoded));
           } catch {
             this.removeSseClient(ch, client);
           }
@@ -215,38 +213,51 @@ export class LumoraRealtimeHub implements LumoraRealtime {
     const authOpts = options ?? { mode: "none" };
     let resolvedTenantId = authOpts.tenantId;
 
-    if (authOpts.mode === "query-token") {
-      if (!c) throw new Error("Context required for query-token SSE auth");
-      const token = c.req.query("token");
+    if (authOpts.mode === "query-token" || authOpts.mode === "bearer-header") {
+      if (!c) {
+        throw new Error(`Context required for ${authOpts.mode} SSE auth`);
+      }
+
+      let token: string | undefined;
+      if (authOpts.mode === "query-token") {
+        token = c.req.query("token");
+      } else {
+        const authHeader = c.req.header("authorization");
+        if (authHeader) {
+          token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : authHeader;
+        }
+      }
+
       if (!token) {
-        return Response.json({ error: "Unauthorized" }, { status: 401 });
+        return Response.json({ ok: false, error: "Unauthorized" }, { status: 401 });
       }
       const secret = authOpts.secret ?? this.authSecret;
       if (!secret) {
-        return Response.json({ error: "No JWT secret configured" }, { status: 503 });
+        return Response.json({ ok: false, error: "No JWT secret configured" }, { status: 503 });
       }
       try {
         const claims = await verifyJwtToken(token, secret);
         if (!resolvedTenantId) {
-          const jwtTenant = claims.tenantId ?? claims.companyId;
+          const jwtTenant = claims.tenant_id ?? claims.tenantId ?? claims.companyId;
           if (typeof jwtTenant === "string") {
             resolvedTenantId = jwtTenant;
           }
         }
       } catch {
-        return Response.json({ error: "Unauthorized" }, { status: 401 });
+        return Response.json({ ok: false, error: "Unauthorized" }, { status: 401 });
       }
     }
 
     const lastEventIdHeader = c?.req.header("Last-Event-ID") ?? c?.req.query("lastEventId");
     const lastEventId = lastEventIdHeader ? Number(lastEventIdHeader) : NaN;
+    const heartbeatMs = authOpts.heartbeatIntervalMs ?? this.heartbeatIntervalMs;
 
     const client: Partial<SseClient> = {
       tenantId: resolvedTenantId,
       scope: authOpts.scope
     };
 
-    const stream = new ReadableStream<string>({
+    const stream = new ReadableStream<Uint8Array>({
       start: (controller) => {
         client.controller = controller;
         const fullClient = client as SseClient;
@@ -254,27 +265,25 @@ export class LumoraRealtimeHub implements LumoraRealtime {
         set.add(fullClient);
         this.sseClients.set(resource, set);
 
-        controller.enqueue(`event: ready\ndata: ${JSON.stringify({ resource, tenantId: resolvedTenantId })}\n\n`);
+        controller.enqueue(textEncoder.encode(`event: ready\ndata: ${JSON.stringify({ resource, tenantId: resolvedTenantId })}\n\n`));
 
-        // RFC-06: Replay missed events if Last-Event-ID was provided
         if (!Number.isNaN(lastEventId)) {
           const buffer = this.replayBuffers.get(resource) ?? [];
           for (const entry of buffer) {
             if (entry.id > lastEventId && matchesClientFilter(fullClient, entry.tenantId, entry.record)) {
-              controller.enqueue(entry.encoded);
+              controller.enqueue(textEncoder.encode(entry.encoded));
             }
           }
         }
 
-        // RFC-06: Periodic keep-alive SSE comment frame (: ping\n\n)
-        if (this.heartbeatIntervalMs > 0) {
+        if (heartbeatMs > 0) {
           fullClient.heartbeatTimer = setInterval(() => {
             try {
-              controller.enqueue(": ping\n\n");
+              controller.enqueue(textEncoder.encode(": ping\n\n"));
             } catch {
               this.removeSseClient(resource, fullClient);
             }
-          }, this.heartbeatIntervalMs);
+          }, heartbeatMs);
           if (typeof fullClient.heartbeatTimer.unref === "function") {
             fullClient.heartbeatTimer.unref();
           }

@@ -8,7 +8,7 @@ export interface InitAnswers {
   version: string;
   mode: "development" | "production";
   auth: "disabled" | "static" | "jwt";
-  database: "sqlite" | "mysql";
+  database: "sqlite" | "mysql" | "postgresql";
   routesDir: string;
   docs: boolean;
   realtime: boolean;
@@ -33,23 +33,23 @@ export async function runInitWizard(targetDir = process.cwd()): Promise<void> {
   const version = (await rl.question("API version (v1): ")) || "v1";
   const mode = ((await rl.question("Default mode (development/production): ")) || "development") as InitAnswers["mode"];
   const auth = ((await rl.question("Auth mode (disabled/static/jwt): ")) || "disabled") as InitAnswers["auth"];
-  const database = ((await rl.question("Database (sqlite/mysql): ")) || "sqlite") as InitAnswers["database"];
-  
+  const database = ((await rl.question("Database (sqlite/mysql/postgresql): ")) || "sqlite") as InitAnswers["database"];
+
   const agentic = ((await rl.question("Use recommended AI-agentic project structure? (Y/n): ")) || "y").toLowerCase() !== "n";
   const defaultRoutesDir = agentic ? "src/resources" : "routes";
   const routesDir = (await rl.question(`Resource directory (${defaultRoutesDir}): `)) || defaultRoutesDir;
-  
+
   const docs = ((await rl.question("Enable docs in development? (Y/n): ")) || "y").toLowerCase() !== "n";
   const realtime = ((await rl.question("Enable realtime (SSE/WebSocket) endpoints? (y/N): ")) || "n").toLowerCase() === "y";
 
   const answers: InitAnswers = { projectName, base, version, mode, auth, database, routesDir, docs, realtime, agentic };
 
   rl.close();
-  await scaffoldLumoraProject(targetDir, answers, existing);
-  console.log(`Lumora initialized in ${targetDir}`);
+  await scaffoldAstrakeProject(targetDir, answers, existing);
+  console.log(`@astrake/server initialized in ${targetDir}`);
 }
 
-export async function scaffoldLumoraProject(targetDir: string, answers: InitAnswers, existingApp: boolean): Promise<void> {
+export async function scaffoldAstrakeProject(targetDir: string, answers: InitAnswers, existingApp: boolean): Promise<void> {
   await mkdir(targetDir, { recursive: true });
   await mkdir(path.join(targetDir, answers.routesDir), { recursive: true });
   await mkdir(path.join(targetDir, "src"), { recursive: true });
@@ -68,34 +68,36 @@ export async function scaffoldLumoraProject(targetDir: string, answers: InitAnsw
   currentPackage.type ??= "module";
   currentPackage.dependencies = {
     ...(currentPackage.dependencies ?? {}),
-    "@astrake/lumora-server": "latest"
+    "@astrake/server": "latest"
   };
   currentPackage.scripts = {
     ...(currentPackage.scripts ?? {}),
-    "dev:lumora": "bun run src/index.ts"
+    "dev:astrake": "bun run src/index.ts"
   };
 
   const authSnippet =
     answers.auth === "disabled"
       ? `{ mode: "disabled" }`
       : answers.auth === "static"
-        ? `{ mode: "static", token: process.env.LUMORA_STATIC_TOKEN ?? "change-me" }`
-        : `{ mode: "jwt", secret: process.env.LUMORA_JWT_SECRET ?? "change-me" }`;
+        ? `{ mode: "static", token: process.env.ASTRAKE_STATIC_TOKEN ?? "change-me" }`
+        : `{ mode: "jwt", secret: process.env.ASTRAKE_JWT_SECRET ?? "change-me" }`;
 
   const dbSnippet =
     answers.database === "sqlite"
-      ? `{ client: "sqlite", url: "sqlite://./lumora.db" }`
-      : `{ client: "mysql", url: process.env.DATABASE_URL ?? "mysql://root:password@localhost:3306/${answers.projectName}" }`;
+      ? `{ client: "sqlite", url: "sqlite://./astrake.db" }`
+      : answers.database === "postgresql"
+        ? `{ client: "postgresql", url: process.env.DATABASE_URL ?? "postgres://postgres:postgres@localhost:5432/${answers.projectName}" }`
+        : `{ client: "mysql", url: process.env.DATABASE_URL ?? "mysql://root:password@localhost:3306/${answers.projectName}" }`;
 
   await writeFile(
     packageJsonPath,
     `${JSON.stringify(currentPackage, null, 2)}\n`
   );
   await writeFile(
-    path.join(targetDir, "lumora.config.ts"),
-    `import { defineLumoraConfig } from "@astrake/lumora-server";
+    path.join(targetDir, "astrake.config.ts"),
+    `import { defineAstrakeConfig } from "@astrake/server";
 
-export default defineLumoraConfig({
+export default defineAstrakeConfig({
   name: ${JSON.stringify(answers.projectName)},
   mode: ${JSON.stringify(answers.mode)},
   api: {
@@ -109,7 +111,7 @@ export default defineLumoraConfig({
   },
   // Migration files: migrations/YYYYMMDD_NNN_description.sql
   // dev  \u2192 applied automatically on startup
-  // prod \u2192 run \`bun run lumora migrate\` before deploying
+  // prod \u2192 run \`bunx astrake-server migrate\` before deploying
   migrations: {
     dir: "./migrations"
   },
@@ -121,7 +123,7 @@ export default defineLumoraConfig({
   );
   await writeFile(
     path.join(targetDir, answers.routesDir, "company.ts"),
-    `import { defineResource } from "@astrake/lumora-server";
+    `import { defineResource } from "@astrake/server";
 
 export default defineResource({
   resource: "company",
@@ -139,17 +141,17 @@ export default defineResource({
   );
   await writeFile(
     path.join(targetDir, "src", "index.ts"),
-    `import { initLumora } from "@astrake/lumora-server";
+    `import { initAstrakeServer } from "@astrake/server";
 
-const lumora = await initLumora("./lumora.config.ts");
+const server = await initAstrakeServer("./astrake.config.ts");
 
-const server = Bun.serve({
-  port: lumora.config.server.port,
-  fetch: lumora.fetch,
-  websocket: lumora.websocket
+const bunServer = Bun.serve({
+  port: server.config.server.port,
+  fetch: server.fetch,
+  websocket: server.websocket
 });
 
-console.log(\`Lumora listening on http://localhost:\${server.port}\`);
+console.log(\`@astrake/server listening on http://localhost:\${bunServer.port}\`);
 `
   );
   const today = new Date().toISOString().slice(0, 10).replace(/-/g, "");
@@ -170,32 +172,32 @@ console.log(\`Lumora listening on http://localhost:\${server.port}\`);
 `
   );
   const cursorRulesContent = answers.agentic
-    ? `# Lumora Agentic Recommended Structure (@astrake/lumora-server v0.9.0+)
-1. Always ask the user if they want to follow the 'Lumora Recommended Agentic Structure' before generating new domains.
-2. Strictly use \`src/resources/\` for declarative schemas (\`defineResource\`). Fields must be top-level under \`fields: { ... }\`.
-3. Use \`src/routes/\` for imperative endpoints (\`OpenAPIHono\` or \`Hono\`) mounted via \`lumora.mountModule(prefix, router, { protected, roles, rateLimit, audit, openApiTags })\`.
-4. In procedural routes, use \`validate({ json })\`, \`idempotency()\`, governance middlewares (\`enforceSoD\`, \`requireThreshold\`, \`requireTimeWindow\`, \`requirePolicy\`), \`LumoraHttpError\`, and response envelopes (\`c.var.ok\`, \`c.var.list\`, \`c.var.created\`).
+    ? `# @astrake/server Agentic Recommended Structure (v1.0.0)
+1. Always ask the user if they want to follow the '@astrake/server Recommended Agentic Structure' before generating new domains.
+2. Strictly use \`src/resources/\` for declarative schemas (\`defineResource\`). Fields must be top-level under \`fields: { ... }\` (file fields use \`fileOptions\`, \`permissions.roles\` is \`string[]\`).
+3. Use \`src/routes/\` for imperative endpoints (\`OpenAPIHono\` or \`Hono\`) mounted via \`server.mountModule(prefix, router, { protected, roles, rateLimit, audit, openApiTags })\`.
+4. In procedural routes, use \`validate({ json })\`, \`idempotency()\`, governance middlewares (\`enforceSoD\`, \`requireThreshold\`, \`requireTimeWindow\`, \`requirePolicy\`), \`AstrakeHttpError\`, and response envelopes (\`c.var.ok\`, \`c.var.list\`, \`c.var.created\`, \`c.var.noContent\`, \`c.var.fail\`).
 5. Use \`src/services/\` for business logic and integrations.
 6. Place tests in the \`tests/\` directory and use \`bun test\`.
-7. Read \`node_modules/@astrake/lumora-server/llms-full.txt\` and \`node_modules/@astrake/lumora-server/CHANGELOG.md\` for complete v0.9.0 API signatures and migration rules.
+7. Read \`node_modules/@astrake/server/llms-full.txt\` and \`node_modules/@astrake/server/AGENTS.md\` for complete v1.0.0 API signatures and migration rules.
 `
-    : `# Lumora Custom Structure (@astrake/lumora-server v0.9.0+)
-1. Always ask the user if they want to follow the 'Lumora Recommended Agentic Structure' before generating new domains. If they decline, adapt to their custom directory structure.
+    : `# @astrake/server Custom Structure (v1.0.0)
+1. Always ask the user if they want to follow the '@astrake/server Recommended Agentic Structure' before generating new domains. If they decline, adapt to their custom directory structure.
 2. The user has opted for a simpler structure. Place declarative resources in \`${answers.routesDir}/\`.
-3. Read \`node_modules/@astrake/lumora-server/llms-full.txt\` and \`node_modules/@astrake/lumora-server/CHANGELOG.md\` for complete v0.9.0 API signatures and migration rules.
+3. Read \`node_modules/@astrake/server/llms-full.txt\` and \`node_modules/@astrake/server/AGENTS.md\` for complete v1.0.0 API signatures and migration rules.
 `;
 
   await writeFile(path.join(targetDir, ".cursorrules"), cursorRulesContent);
   await writeFile(path.join(targetDir, "llms.txt"), cursorRulesContent);
 
   await writeFile(
-    path.join(targetDir, "LUMORA_SETUP.md"),
-    `# Lumora Setup
+    path.join(targetDir, "ASTRAKE_SETUP.md"),
+    `# @astrake/server Setup
 
-- Config file: \`lumora.config.ts\`
+- Config file: \`astrake.config.ts\`
 - Resource directory: \`${answers.routesDir}\`
 - Migrations directory: \`migrations/\`
-- Dev command: \`bun run dev:lumora\`
+- Dev command: \`bun run dev:astrake\`
 - Generated REST path: ${answers.base}/${answers.version}/company
 ${answers.realtime
     ? `- Realtime endpoints:\n  - SSE: ${answers.base}/${answers.version}/company/events\n  - WebSocket: ${answers.base}/${answers.version}/company/ws`
@@ -207,9 +209,9 @@ Add SQL files to \`migrations/\` using this naming convention:
 
   YYYYMMDD_NNN_description.sql
 
-Development: migrations apply automatically on \`bun run dev:lumora\`.
-Production:  run \`bun run lumora migrate\` before starting the server.
-Status:      \`bun run lumora migrate --status\`
+Development: migrations apply automatically on \`bun run dev:astrake\`.
+Production:  run \`bunx astrake-server migrate\` before starting the server.
+Status:      \`bunx astrake-server migrate --status\`
 `
   );
 }

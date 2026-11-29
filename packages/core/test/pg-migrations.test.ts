@@ -1,16 +1,16 @@
 import { describe, expect, test, beforeAll, afterAll } from "bun:test";
-import { LumoraEventEmitter } from "../src/events";
-import { LumoraDatabase } from "../src/db";
+import { AstrakeEventEmitter } from "../src/events";
+import { AstrakeDatabase } from "../src/db";
 import pgConfig from "./pg.config";
 
 describe("PostgreSQL Migrations Engine", () => {
-  let db: LumoraDatabase;
+  let db: AstrakeDatabase;
 
   beforeAll(async () => {
-    db = new LumoraDatabase(pgConfig.database as any, new LumoraEventEmitter());
+    db = new AstrakeDatabase(pgConfig.database as any, new AstrakeEventEmitter());
     await db.connect();
-    await db.sql.unsafe(`CREATE SCHEMA IF NOT EXISTS "lumora_test_schema"`);
-    await db.sql.unsafe(`DROP TABLE IF EXISTS "lumora_test_schema"."_migrations"`);
+    await db.sql.unsafe(`CREATE SCHEMA IF NOT EXISTS "astrake_test_schema"`);
+    await db.sql.unsafe(`DROP TABLE IF EXISTS "astrake_test_schema"."_migrations"`);
   });
 
   afterAll(async () => {
@@ -20,7 +20,7 @@ describe("PostgreSQL Migrations Engine", () => {
   test("ensureMigrationsTable creates schema-qualified table", async () => {
     await db.ensureMigrationsTable();
     
-    const rows = await db.sql.unsafe<{ to_regclass: string }[]>(`SELECT to_regclass('"lumora_test_schema"."_migrations"')`);
+    const rows = await db.sql.unsafe<{ to_regclass: string }[]>(`SELECT to_regclass('"astrake_test_schema"."_migrations"')`);
     expect(rows[0]?.to_regclass).toBeTruthy();
   });
 
