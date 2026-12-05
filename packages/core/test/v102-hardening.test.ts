@@ -725,14 +725,27 @@ describe("v1.0.2 Upstream Hardening & Bugfix Suite", () => {
     expect(chain.checkedCount).toBe(20);
 
     // Immutability triggers block UPDATE and DELETE on _audit_logs
-    await expect(
-      server.database.sql.unsafe(`UPDATE "_audit_logs" SET "new_value" = '{"mode":"tampered"}'`)
-    ).rejects.toThrow(/immutable/i);
-    await expect(
-      server.database.sql.unsafe(`DELETE FROM "_audit_logs"`)
-    ).rejects.toThrow(/immutable/i);
+    try {
+      let updateErr: unknown;
+      try {
+        await server.database.sql.unsafe(`UPDATE "_audit_logs" SET "new_value" = '{"mode":"tampered"}'`);
+      } catch (err) {
+        updateErr = err;
+      }
+      expect(updateErr).toBeDefined();
+      expect(String(updateErr)).toMatch(/immutable/i);
 
-    await server.close();
+      let deleteErr: unknown;
+      try {
+        await server.database.sql.unsafe(`DELETE FROM "_audit_logs"`);
+      } catch (err) {
+        deleteErr = err;
+      }
+      expect(deleteErr).toBeDefined();
+      expect(String(deleteErr)).toMatch(/immutable/i);
+    } finally {
+      await server.close();
+    }
   });
 
   test("BUG-09, EXTRA-08, EXTRA-09: Safe real-IP rateLimit, bounded memory stores, and per-resource rateLimit opt-in", async () => {
