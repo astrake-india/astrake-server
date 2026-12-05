@@ -60,7 +60,7 @@ describe("PostgreSQL v1.0.2 Hardening & Concurrency", () => {
         })
       ]
     });
-    activeCleanups.push(() => server.database.sql.close({ timeout: 0 }));
+    activeCleanups.push(() => server.database.sql.close({ timeout: 1 }));
 
     try {
       await server.database.sql.unsafe(
@@ -131,7 +131,7 @@ describe("PostgreSQL v1.0.2 Hardening & Concurrency", () => {
         })
       ]
     });
-    activeCleanups.push(() => server.database.sql.close({ timeout: 0 }));
+    activeCleanups.push(() => server.database.sql.close({ timeout: 1 }));
 
     try {
       await Promise.all(
@@ -176,7 +176,7 @@ describe("PostgreSQL v1.0.2 Hardening & Concurrency", () => {
         })
       ]
     });
-    activeCleanups.push(() => server.database.sql.close({ timeout: 0 }));
+    activeCleanups.push(() => server.database.sql.close({ timeout: 1 }));
 
     try {
       const res = await server.app.request("/api/v1/pg_immutable_items", {
@@ -188,11 +188,17 @@ describe("PostgreSQL v1.0.2 Hardening & Concurrency", () => {
 
       const assertTamperBlocked = async (sqlText: string) => {
         const probe = new SQL((pgConfig.database as { url: string }).url, { max: 1 });
+        activeCleanups.push(() => probe.close({ timeout: 1 }));
+        let caught: unknown;
         try {
-          await expect(probe.unsafe(sqlText).simple()).rejects.toThrow(/immutable/i);
+          await probe.unsafe(sqlText).simple();
+        } catch (err) {
+          caught = err;
         } finally {
-          await probe.close({ timeout: 0 });
+          await probe.close({ timeout: 1 });
         }
+        expect(caught).toBeDefined();
+        expect(String(caught)).toMatch(/immutable/i);
       };
 
       await assertTamperBlocked(`UPDATE "astrake_test_schema"."_audit_logs" SET "new_value" = '{"tampered":true}'`);
@@ -207,7 +213,7 @@ describe("PostgreSQL v1.0.2 Hardening & Concurrency", () => {
   test("NUMERIC(18,2)/(18,4) DDL, diffResources(), and 20-concurrent nextSequence()", async () => {
     const db = new AstrakeDatabase(pgConfig.database as any, new AstrakeEventEmitter());
     await db.connect();
-    activeCleanups.push(() => db.sql.close({ timeout: 0 }));
+    activeCleanups.push(() => db.sql.close({ timeout: 1 }));
     try {
       await db.sql.unsafe(`CREATE SCHEMA IF NOT EXISTS "astrake_test_schema"`);
       await db.sql.unsafe(`DROP TABLE IF EXISTS "astrake_test_schema"."pg_decimal_ledger"`);
