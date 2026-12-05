@@ -1,3 +1,4 @@
+import { SQL } from "bun";
 import { afterEach, describe, expect, test } from "bun:test";
 import { initAstrakeServer, defineResource, AstrakeHttpError, AstrakeDatabase, AstrakeEventEmitter } from "../src/index";
 import pgConfig from "./pg.config";
@@ -185,15 +186,20 @@ describe("PostgreSQL v1.0.2 Hardening & Concurrency", () => {
       });
       expect(res.status).toBe(201);
 
-      await expect(
-        server.database.sql.unsafe(`UPDATE "astrake_test_schema"."_audit_logs" SET "new_value" = '{"tampered":true}'`)
-      ).rejects.toThrow(/immutable/i);
-      await expect(
-        server.database.sql.unsafe(`DELETE FROM "astrake_test_schema"."_audit_logs"`)
-      ).rejects.toThrow(/immutable/i);
+      const assertTamperBlocked = async (sqlText: string) => {
+        const probe = new SQL((pgConfig.database as { url: string }).url, { max: 1 });
+        try {
+          await expect(probe.unsafe(sqlText).simple()).rejects.toThrow(/immutable/i);
+        } finally {
+          await probe.close({ timeout: 0 });
+        }
+      };
+
+      await assertTamperBlocked(`UPDATE "astrake_test_schema"."_audit_logs" SET "new_value" = '{"tampered":true}'`);
+      await assertTamperBlocked(`DELETE FROM "astrake_test_schema"."_audit_logs"`);
     } finally {
-      await server.database.sql.unsafe(`DROP TRIGGER IF EXISTS "trg_audit_logs_immutable" ON "astrake_test_schema"."_audit_logs"`);
-      await server.database.sql.unsafe(`DROP TABLE IF EXISTS "astrake_test_schema"."pg_immutable_items"`);
+      await server.database.sql.unsafe(`DROP TRIGGER IF EXISTS "trg_audit_logs_immutable" ON "astrake_test_schema"."_audit_logs"`).simple();
+      await server.database.sql.unsafe(`DROP TABLE IF EXISTS "astrake_test_schema"."pg_immutable_items"`).simple();
       await server.close();
     }
   });

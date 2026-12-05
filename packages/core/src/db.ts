@@ -504,7 +504,11 @@ export class AstrakeDatabase {
         // Ignore if connection is already closed
       }
     }
-    await this.sql.close();
+    if (this.config.client === "postgresql" || this.config.client === "mysql") {
+      await this.sql.close({ timeout: 5 });
+    } else {
+      await this.sql.close();
+    }
   }
 
   scoped(tenantId: string): AstrakeDatabase {
