@@ -49,48 +49,50 @@ describe("PostgreSQL v1.0.2 Hardening & Concurrency", () => {
       ]
     });
 
-    await server.database.sql.unsafe(
-      `CREATE TABLE "astrake_test_schema"."pg_qc_children" ("id" TEXT PRIMARY KEY, "order_id" TEXT NOT NULL)`
-    );
+    try {
+      await server.database.sql.unsafe(
+        `CREATE TABLE "astrake_test_schema"."pg_qc_children" ("id" TEXT PRIMARY KEY, "order_id" TEXT NOT NULL)`
+      );
 
-    // 1. Atomic rollback on PostgreSQL
-    const rollbackRes = await server.app.request("/api/v1/pg_qc_orders", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ code: "ORD-ROLLBACK", fail_after: true })
-    });
-    expect(rollbackRes.status).toBe(409);
-    expect(await server.database.sql.unsafe(`SELECT * FROM "astrake_test_schema"."pg_qc_orders"`)).toHaveLength(0);
-    expect(await server.database.sql.unsafe(`SELECT * FROM "astrake_test_schema"."pg_qc_children"`)).toHaveLength(0);
-    expect(await server.database.sql.unsafe(`SELECT * FROM "astrake_test_schema"."_audit_logs"`)).toHaveLength(0);
-
-    // 2. Concurrent PATCH transitions serialize via FOR UPDATE
-    const createRes = await server.app.request("/api/v1/pg_qc_orders", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ code: "ORD-RACE", fail_after: false })
-    });
-    expect(createRes.status).toBe(201);
-    const id = ((await createRes.json()) as { data: { id: string } }).data.id;
-
-    const [r1, r2] = await Promise.all([
-      server.app.request(`/api/v1/pg_qc_orders/${id}`, {
-        method: "PATCH",
+      // 1. Atomic rollback on PostgreSQL
+      const rollbackRes = await server.app.request("/api/v1/pg_qc_orders", {
+        method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ status: "passed" })
-      }),
-      server.app.request(`/api/v1/pg_qc_orders/${id}`, {
-        method: "PATCH",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ status: "passed" })
-      })
-    ]);
-    const statuses = [r1.status, r2.status].sort((a, b) => a - b);
-    expect(statuses).toEqual([200, 409]);
+        body: JSON.stringify({ code: "ORD-ROLLBACK", fail_after: true })
+      });
+      expect(rollbackRes.status).toBe(409);
+      expect(await server.database.sql.unsafe(`SELECT * FROM "astrake_test_schema"."pg_qc_orders"`)).toHaveLength(0);
+      expect(await server.database.sql.unsafe(`SELECT * FROM "astrake_test_schema"."pg_qc_children"`)).toHaveLength(0);
+      expect(await server.database.sql.unsafe(`SELECT * FROM "astrake_test_schema"."_audit_logs"`)).toHaveLength(0);
 
-    await server.database.sql.unsafe(`DROP TABLE IF EXISTS "astrake_test_schema"."pg_qc_orders"`);
-    await server.database.sql.unsafe(`DROP TABLE IF EXISTS "astrake_test_schema"."pg_qc_children"`);
-    await server.close();
+      // 2. Concurrent PATCH transitions serialize via FOR UPDATE
+      const createRes = await server.app.request("/api/v1/pg_qc_orders", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ code: "ORD-RACE", fail_after: false })
+      });
+      expect(createRes.status).toBe(201);
+      const id = ((await createRes.json()) as { data: { id: string } }).data.id;
+
+      const [r1, r2] = await Promise.all([
+        server.app.request(`/api/v1/pg_qc_orders/${id}`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ status: "passed" })
+        }),
+        server.app.request(`/api/v1/pg_qc_orders/${id}`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ status: "passed" })
+        })
+      ]);
+      const statuses = [r1.status, r2.status].sort((a, b) => a - b);
+      expect(statuses).toEqual([200, 409]);
+    } finally {
+      await server.database.sql.unsafe(`DROP TABLE IF EXISTS "astrake_test_schema"."pg_qc_orders"`);
+      await server.database.sql.unsafe(`DROP TABLE IF EXISTS "astrake_test_schema"."pg_qc_children"`);
+      await server.close();
+    }
   });
 
   test("pg_advisory_xact_lock produces unbroken SHA-256 chain across 20 concurrent writes & immutability trigger blocks tamper", async () => {
@@ -149,52 +151,54 @@ describe("PostgreSQL v1.0.2 Hardening & Concurrency", () => {
   test("NUMERIC(18,2)/(18,4) DDL, diffResources(), and 20-concurrent nextSequence()", async () => {
     const db = new AstrakeDatabase(pgConfig.database as any, new AstrakeEventEmitter());
     await db.connect();
-    await db.sql.unsafe(`CREATE SCHEMA IF NOT EXISTS "astrake_test_schema"`);
-    await db.sql.unsafe(`DROP TABLE IF EXISTS "astrake_test_schema"."pg_decimal_ledger"`);
-    await db.sql.unsafe(`DROP TABLE IF EXISTS "astrake_test_schema"."_astrake_sequences"`);
+    try {
+      await db.sql.unsafe(`CREATE SCHEMA IF NOT EXISTS "astrake_test_schema"`);
+      await db.sql.unsafe(`DROP TABLE IF EXISTS "astrake_test_schema"."pg_decimal_ledger"`);
+      await db.sql.unsafe(`DROP TABLE IF EXISTS "astrake_test_schema"."_astrake_sequences"`);
 
-    const resDef = defineResource({
-      resource: "pg_decimal_ledger",
-      fields: {
-        amount: { type: "decimal", precision: 18, scale: 2, required: true },
-        weight_grams: { type: "decimal", precision: 18, scale: 4, required: true }
-      }
-    });
+      const resDef = defineResource({
+        resource: "pg_decimal_ledger",
+        fields: {
+          amount: { type: "decimal", precision: 18, scale: 2, required: true },
+          weight_grams: { type: "decimal", precision: 18, scale: 4, required: true }
+        }
+      });
 
-    await db.ensureResource(resDef);
+      await db.ensureResource(resDef);
 
-    const cols = await db.sql.unsafe<Array<{ column_name: string; data_type: string; numeric_precision: number; numeric_scale: number }>>(
-      `SELECT column_name, data_type, numeric_precision, numeric_scale
-       FROM information_schema.columns
-       WHERE table_schema = 'astrake_test_schema' AND table_name = 'pg_decimal_ledger'`
-    );
-    const byName = new Map(cols.map((c) => [c.column_name, c]));
-    expect(byName.get("amount")?.numeric_precision).toBe(18);
-    expect(byName.get("amount")?.numeric_scale).toBe(2);
-    expect(byName.get("weight_grams")?.numeric_precision).toBe(18);
-    expect(byName.get("weight_grams")?.numeric_scale).toBe(4);
+      const cols = await db.sql.unsafe<Array<{ column_name: string; data_type: string; numeric_precision: number; numeric_scale: number }>>(
+        `SELECT column_name, data_type, numeric_precision, numeric_scale
+         FROM information_schema.columns
+         WHERE table_schema = 'astrake_test_schema' AND table_name = 'pg_decimal_ledger'`
+      );
+      const byName = new Map(cols.map((c) => [c.column_name, c]));
+      expect(byName.get("amount")?.numeric_precision).toBe(18);
+      expect(byName.get("amount")?.numeric_scale).toBe(2);
+      expect(byName.get("weight_grams")?.numeric_precision).toBe(18);
+      expect(byName.get("weight_grams")?.numeric_scale).toBe(4);
 
-    const created = await db.create(resDef, { amount: "12345.67", weight_grams: "99.1234" });
-    expect(created.amount).toBe("12345.67");
-    expect(created.weight_grams).toBe("99.1234");
+      const created = await db.create(resDef, { amount: "12345.67", weight_grams: "99.1234" });
+      expect(created.amount).toBe("12345.67");
+      expect(created.weight_grams).toBe("99.1234");
 
-    const cleanDiff = await db.diffResources([resDef]);
-    expect(cleanDiff.hasDrift).toBe(false);
+      const cleanDiff = await db.diffResources([resDef]);
+      expect(cleanDiff.hasDrift).toBe(false);
 
-    const driftDiff = await db.diffResources([
-      { ...resDef, fields: { ...resDef.fields, extra_col: { type: "string" } } }
-    ]);
-    expect(driftDiff.hasDrift).toBe(true);
-    expect(driftDiff.entries[0]?.missingColumns).toContain("extra_col");
+      const driftDiff = await db.diffResources([
+        { ...resDef, fields: { ...resDef.fields, extra_col: { type: "string" } } }
+      ]);
+      expect(driftDiff.hasDrift).toBe(true);
+      expect(driftDiff.entries[0]?.missingColumns).toContain("extra_col");
 
-    // 20 concurrent nextSequence calls produce unique 1..20
-    await db.ensureSequencesTable();
-    const nums = await Promise.all(
-      Array.from({ length: 20 }, () => db.nextSequence("store-pg", "2026-27", "INV"))
-    );
-    expect([...nums].sort((a, b) => a - b)).toEqual(Array.from({ length: 20 }, (_, i) => i + 1));
-
-    await db.sql.unsafe(`DROP TABLE IF EXISTS "astrake_test_schema"."pg_decimal_ledger"`);
-    await db.close();
+      // 20 concurrent nextSequence calls produce unique 1..20
+      await db.ensureSequencesTable();
+      const nums = await Promise.all(
+        Array.from({ length: 20 }, () => db.nextSequence("store-pg", "2026-27", "INV"))
+      );
+      expect([...nums].sort((a, b) => a - b)).toEqual(Array.from({ length: 20 }, (_, i) => i + 1));
+    } finally {
+      await db.sql.unsafe(`DROP TABLE IF EXISTS "astrake_test_schema"."pg_decimal_ledger"`);
+      await db.close();
+    }
   });
 });

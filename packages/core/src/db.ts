@@ -417,6 +417,7 @@ export class AstrakeDatabase {
   tenantId?: string;
   private _tx?: AstrakeSqlTransaction;
   private sequencesEnsured = false;
+  private readonly txPoolState: { active: number; max: number; waiters: Array<() => void> };
   private static sqliteAuditQueues = new Map<string, Promise<void>>();
 
   constructor(
@@ -440,6 +441,16 @@ export class AstrakeDatabase {
     } else {
       this.sql = new SQL(config.url, config.client === "mysql" ? { adapter: "mysql" } : { adapter: "sqlite" });
     }
+
+    const configuredMax =
+      config.client === "postgresql"
+        ? (config.pool?.max ?? 10)
+        : 10;
+    const txConcurrencyCap =
+      config.client === "postgresql" || config.client === "mysql"
+        ? Math.max(1, configuredMax - 1)
+        : Number.POSITIVE_INFINITY;
+    this.txPoolState = { active: 0, max: txConcurrencyCap, waiters: [] };
 
     if (config.maxRows) {
       const maxRows = config.maxRows;
@@ -509,11 +520,35 @@ export class AstrakeDatabase {
     return clone;
   }
 
+  private async runWithTxSlot<T>(fn: () => Promise<T>): Promise<T> {
+    const state = this.txPoolState;
+    if (!Number.isFinite(state.max)) {
+      return fn();
+    }
+    if (state.active < state.max) {
+      state.active++;
+    } else {
+      await new Promise<void>((resolve) => {
+        state.waiters.push(resolve);
+      });
+    }
+    try {
+      return await fn();
+    } finally {
+      const next = state.waiters.shift();
+      if (next) {
+        next();
+      } else {
+        state.active--;
+      }
+    }
+  }
+
   async withTransaction<T>(fn: (txDb: AstrakeDatabase, tx: AstrakeSqlTransaction) => Promise<T>): Promise<T> {
     if (this._tx) {
       return fn(this, this._tx);
     }
-    return this.sql.begin(async (tx) => fn(this.withSql(tx), tx));
+    return this.runWithTxSlot(() => this.sql.begin(async (tx) => fn(this.withSql(tx), tx)));
   }
 
   async beginTransaction<T>(fn: (txDb: AstrakeDatabase, tx: AstrakeSqlTransaction) => Promise<T>): Promise<T> {
@@ -524,7 +559,7 @@ export class AstrakeDatabase {
     if (this._tx) {
       return fn(this._tx);
     }
-    return this.sql.begin(async (tx) => fn(tx));
+    return this.runWithTxSlot(() => this.sql.begin(async (tx) => fn(tx)));
   }
 
   encryptField(plaintext: string): string {
@@ -1002,7 +1037,9 @@ export class AstrakeDatabase {
           RAISE EXCEPTION 'Audit logs are immutable and cannot be updated or deleted';
         END;
         $$ LANGUAGE plpgsql;
-        DROP TRIGGER IF EXISTS "trg_audit_logs_immutable" ON ${table};
+      `);
+      await this.sql.unsafe(`DROP TRIGGER IF EXISTS "trg_audit_logs_immutable" ON ${table};`);
+      await this.sql.unsafe(`
         CREATE TRIGGER "trg_audit_logs_immutable"
         BEFORE UPDATE OR DELETE ON ${table}
         FOR EACH ROW EXECUTE FUNCTION ${schemaPrefix}"astrake_audit_immutable"();
