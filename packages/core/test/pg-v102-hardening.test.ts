@@ -1,8 +1,19 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { initAstrakeServer, defineResource, AstrakeHttpError, AstrakeDatabase, AstrakeEventEmitter } from "../src/index";
 import pgConfig from "./pg.config";
 
 describe("PostgreSQL v1.0.2 Hardening & Concurrency", () => {
+  const activeCleanups: Array<() => Promise<void>> = [];
+
+  afterEach(async () => {
+    while (activeCleanups.length > 0) {
+      const fn = activeCleanups.pop();
+      try {
+        await fn?.();
+      } catch {}
+    }
+  });
+
   test("FOR UPDATE serializes concurrent workflow transitions and rolls back atomic afterCreate failures", async () => {
     const setupDb = new AstrakeDatabase(pgConfig.database as any, new AstrakeEventEmitter());
     await setupDb.connect();
@@ -48,6 +59,7 @@ describe("PostgreSQL v1.0.2 Hardening & Concurrency", () => {
         })
       ]
     });
+    activeCleanups.push(() => server.database.sql.close({ timeout: 0 }));
 
     try {
       await server.database.sql.unsafe(
@@ -95,7 +107,7 @@ describe("PostgreSQL v1.0.2 Hardening & Concurrency", () => {
     }
   });
 
-  test("pg_advisory_xact_lock produces unbroken SHA-256 chain across 20 concurrent writes & immutability trigger blocks tamper", async () => {
+  test("pg_advisory_xact_lock produces unbroken SHA-256 chain across 20 concurrent writes", async () => {
     const setupDb = new AstrakeDatabase(pgConfig.database as any, new AstrakeEventEmitter());
     await setupDb.connect();
     await setupDb.sql.unsafe(`CREATE SCHEMA IF NOT EXISTS "astrake_test_schema"`);
@@ -108,7 +120,7 @@ describe("PostgreSQL v1.0.2 Hardening & Concurrency", () => {
       mode: "test",
       api: { base: "/api", version: "v1" },
       auth: { mode: "disabled" },
-      database: { ...(pgConfig.database as any), auditHashChain: true, auditImmutable: true },
+      database: { ...(pgConfig.database as any), auditHashChain: true },
       migrations: { mode: "off" },
       resources: [
         defineResource({
@@ -118,6 +130,7 @@ describe("PostgreSQL v1.0.2 Hardening & Concurrency", () => {
         })
       ]
     });
+    activeCleanups.push(() => server.database.sql.close({ timeout: 0 }));
 
     try {
       await Promise.all(
@@ -133,8 +146,45 @@ describe("PostgreSQL v1.0.2 Hardening & Concurrency", () => {
       const chain = await server.database.verifyAuditChain();
       expect(chain.valid).toBe(true);
       expect(chain.checkedCount).toBe(20);
+    } finally {
+      await server.database.sql.unsafe(`DROP TABLE IF EXISTS "astrake_test_schema"."pg_chain_items"`);
+      await server.close();
+    }
+  });
 
-      // Immutability trigger blocks UPDATE and DELETE
+  test("auditImmutable trigger blocks UPDATE and DELETE on _audit_logs", async () => {
+    const setupDb = new AstrakeDatabase(pgConfig.database as any, new AstrakeEventEmitter());
+    await setupDb.connect();
+    await setupDb.sql.unsafe(`CREATE SCHEMA IF NOT EXISTS "astrake_test_schema"`);
+    await setupDb.sql.unsafe(`DROP TABLE IF EXISTS "astrake_test_schema"."pg_immutable_items"`);
+    await setupDb.sql.unsafe(`DROP TABLE IF EXISTS "astrake_test_schema"."_audit_logs" CASCADE`);
+    await setupDb.close();
+
+    const server = await initAstrakeServer({
+      name: "pg-v102-immutable",
+      mode: "test",
+      api: { base: "/api", version: "v1" },
+      auth: { mode: "disabled" },
+      database: { ...(pgConfig.database as any), auditHashChain: true, auditImmutable: true },
+      migrations: { mode: "off" },
+      resources: [
+        defineResource({
+          resource: "pg_immutable_items",
+          audit: { hashChain: true },
+          fields: { seq_label: { type: "string", required: true } }
+        })
+      ]
+    });
+    activeCleanups.push(() => server.database.sql.close({ timeout: 0 }));
+
+    try {
+      const res = await server.app.request("/api/v1/pg_immutable_items", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ seq_label: "immutable-1" })
+      });
+      expect(res.status).toBe(201);
+
       await expect(
         server.database.sql.unsafe(`UPDATE "astrake_test_schema"."_audit_logs" SET "new_value" = '{"tampered":true}'`)
       ).rejects.toThrow(/immutable/i);
@@ -143,7 +193,7 @@ describe("PostgreSQL v1.0.2 Hardening & Concurrency", () => {
       ).rejects.toThrow(/immutable/i);
     } finally {
       await server.database.sql.unsafe(`DROP TRIGGER IF EXISTS "trg_audit_logs_immutable" ON "astrake_test_schema"."_audit_logs"`);
-      await server.database.sql.unsafe(`DROP TABLE IF EXISTS "astrake_test_schema"."pg_chain_items"`);
+      await server.database.sql.unsafe(`DROP TABLE IF EXISTS "astrake_test_schema"."pg_immutable_items"`);
       await server.close();
     }
   });
@@ -151,6 +201,7 @@ describe("PostgreSQL v1.0.2 Hardening & Concurrency", () => {
   test("NUMERIC(18,2)/(18,4) DDL, diffResources(), and 20-concurrent nextSequence()", async () => {
     const db = new AstrakeDatabase(pgConfig.database as any, new AstrakeEventEmitter());
     await db.connect();
+    activeCleanups.push(() => db.sql.close({ timeout: 0 }));
     try {
       await db.sql.unsafe(`CREATE SCHEMA IF NOT EXISTS "astrake_test_schema"`);
       await db.sql.unsafe(`DROP TABLE IF EXISTS "astrake_test_schema"."pg_decimal_ledger"`);

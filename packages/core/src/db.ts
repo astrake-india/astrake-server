@@ -1032,18 +1032,18 @@ export class AstrakeDatabase {
     if (this.config.client === "postgresql") {
       const table = `${schemaPrefix}"_audit_logs"`;
       await this.sql.unsafe(`
-        CREATE OR REPLACE FUNCTION ${schemaPrefix}"astrake_audit_immutable"() RETURNS trigger AS $$
+        CREATE OR REPLACE FUNCTION ${schemaPrefix}"astrake_audit_immutable"() RETURNS trigger AS '
         BEGIN
-          RAISE EXCEPTION 'Audit logs are immutable and cannot be updated or deleted';
+          RAISE EXCEPTION ''Audit logs are immutable and cannot be updated or deleted'';
         END;
-        $$ LANGUAGE plpgsql;
-      `);
-      await this.sql.unsafe(`DROP TRIGGER IF EXISTS "trg_audit_logs_immutable" ON ${table};`);
+        ' LANGUAGE plpgsql;
+      `).simple();
+      await this.sql.unsafe(`DROP TRIGGER IF EXISTS "trg_audit_logs_immutable" ON ${table};`).simple();
       await this.sql.unsafe(`
         CREATE TRIGGER "trg_audit_logs_immutable"
         BEFORE UPDATE OR DELETE ON ${table}
         FOR EACH ROW EXECUTE FUNCTION ${schemaPrefix}"astrake_audit_immutable"();
-      `);
+      `).simple();
     } else if (this.config.client === "sqlite") {
       await this.sql.unsafe(`
         CREATE TRIGGER IF NOT EXISTS \`trg_audit_logs_no_update\`
@@ -1097,14 +1097,15 @@ export class AstrakeDatabase {
       if (options?.hashChain) {
         if (this.config.client === "postgresql") {
           const lockId = `astrake_audit_chain:${tenantId ?? "global"}`;
-          await execSql.unsafe(`SELECT pg_advisory_xact_lock(hashtext(${escapeValue("postgresql", lockId)}))`);
+          await execSql.unsafe(`SELECT pg_advisory_xact_lock(hashtext(${escapeValue("postgresql", lockId)}))`).simple();
         }
         const tenantWhere = tenantId
           ? `${quoteIdentifier(this.config.client, "tenant_id")} = ${escapeValue(this.config.client, tenantId)}`
           : `${quoteIdentifier(this.config.client, "tenant_id")} IS NULL`;
-        const prevRows = await execSql.unsafe<{ chained_hash: string }[]>(
-          `SELECT ${quoteIdentifier(this.config.client, "chained_hash")} FROM ${table} WHERE ${quoteIdentifier(this.config.client, "chained_hash")} IS NOT NULL AND ${tenantWhere} ORDER BY ${quoteIdentifier(this.config.client, "id")} DESC LIMIT 1`
-        );
+        const prevQuery = `SELECT ${quoteIdentifier(this.config.client, "chained_hash")} FROM ${table} WHERE ${quoteIdentifier(this.config.client, "chained_hash")} IS NOT NULL AND ${tenantWhere} ORDER BY ${quoteIdentifier(this.config.client, "id")} DESC LIMIT 1`;
+        const prevRows = this.config.client === "postgresql"
+          ? await execSql.unsafe<{ chained_hash: string }[]>(prevQuery).simple()
+          : await execSql.unsafe<{ chained_hash: string }[]>(prevQuery);
         previousHash = prevRows[0]?.chained_hash ?? "GENESIS";
         chainedHash = computeAuditChainHash({
           previousHash,
@@ -1142,7 +1143,12 @@ export class AstrakeDatabase {
         .map((v) => escapeValue(this.config.client, v))
         .join(", ");
 
-      await execSql.unsafe(`INSERT INTO ${table} (${columns}) VALUES (${values})`);
+      const insertQuery = `INSERT INTO ${table} (${columns}) VALUES (${values})`;
+      if (this.config.client === "postgresql") {
+        await execSql.unsafe(insertQuery).simple();
+      } else {
+        await execSql.unsafe(insertQuery);
+      }
     };
 
     if (options?.hashChain) {
