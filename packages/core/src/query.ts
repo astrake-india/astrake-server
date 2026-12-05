@@ -52,16 +52,31 @@ export function createQueryExecutor(): QueryExecutor {
         return { ok: false, error: `Unknown resource: "${descriptor.resource}"` };
       }
 
+      const excluded = new Set(resource.excludeFields ?? []);
+      const isPrivateField = (fieldName: string): boolean => {
+        if (excluded.has(fieldName)) return true;
+        const f = resource.fields[fieldName];
+        return Boolean(f?.hidden || f?.writeOnly || f?.encrypted);
+      };
+
       if (descriptor.filters) {
         for (const filter of descriptor.filters) {
           if (!(filter.field in resource.fields) && !META_FIELDS.has(filter.field)) {
             return { ok: false, error: `Unknown field "${filter.field}" on resource "${descriptor.resource}"` };
           }
+          if (isPrivateField(filter.field)) {
+            return { ok: false, error: `Field "${filter.field}" on resource "${descriptor.resource}" cannot be queried` };
+          }
         }
       }
 
-      if (descriptor.sort && !(descriptor.sort.field in resource.fields) && !META_FIELDS.has(descriptor.sort.field)) {
-        return { ok: false, error: `Unknown sort field "${descriptor.sort.field}" on resource "${descriptor.resource}"` };
+      if (descriptor.sort) {
+        if (!(descriptor.sort.field in resource.fields) && !META_FIELDS.has(descriptor.sort.field)) {
+          return { ok: false, error: `Unknown sort field "${descriptor.sort.field}" on resource "${descriptor.resource}"` };
+        }
+        if (isPrivateField(descriptor.sort.field)) {
+          return { ok: false, error: `Field "${descriptor.sort.field}" on resource "${descriptor.resource}" cannot be sorted` };
+        }
       }
 
       const searchParams = new URLSearchParams();
@@ -97,10 +112,13 @@ export function createQueryExecutor(): QueryExecutor {
           ? { ...resource.query, filterable: undefined, sortable: undefined }
           : undefined,
         fields: Object.fromEntries(
-          Object.entries(resource.fields).map(([name, field]) => [
-            name,
-            { ...field, filterable: true, sortable: true }
-          ])
+          Object.entries(resource.fields).map(([name, field]) => {
+            const privateField = Boolean(field.hidden || field.writeOnly || field.encrypted || excluded.has(name));
+            return [
+              name,
+              privateField ? { ...field, filterable: false, sortable: false } : { ...field, filterable: true, sortable: true }
+            ];
+          })
         )
       };
 

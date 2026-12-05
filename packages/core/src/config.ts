@@ -43,8 +43,27 @@ async function importConfigFile(configPath: string, cwd: string): Promise<Astrak
   return config satisfies AstrakeConfig;
 }
 
+function validateTimeZone(timeZone: string, label: string): void {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone });
+  } catch {
+    throw new Error(`Invalid IANA timezone "${timeZone}" in ${label}.`);
+  }
+}
+
 export function resolveAstrakeConfig(config: AstrakeConfig, rootDir: string): ResolvedAstrakeConfig {
   validateAuth(config.mode, config.auth);
+
+  if (config.scheduleOptions?.timezone) {
+    validateTimeZone(config.scheduleOptions.timezone, "scheduleOptions.timezone");
+  }
+  if (config.schedule) {
+    for (const task of config.schedule) {
+      if (task.timezone) {
+        validateTimeZone(task.timezone, `schedule task "${task.name}"`);
+      }
+    }
+  }
 
   const migrationMode = config.migrations?.mode ?? (
     config.mode === "development" ? "auto"
@@ -60,7 +79,8 @@ export function resolveAstrakeConfig(config: AstrakeConfig, rootDir: string): Re
       autoBackup: config.database.autoBackup ?? (config.database.client === "sqlite" && config.mode === "production")
     },
     server: {
-      port: config.server?.port ?? 3000
+      port: config.server?.port ?? 3000,
+      trustProxy: config.server?.trustProxy ?? false
     },
     docs: {
       enabled: config.docs?.enabled ?? config.mode !== "production",
@@ -72,7 +92,11 @@ export function resolveAstrakeConfig(config: AstrakeConfig, rootDir: string): Re
       sseSuffix: config.realtime?.sseSuffix ?? "events",
       websocketSuffix: config.realtime?.websocketSuffix ?? "ws",
       heartbeatIntervalMs: config.realtime?.heartbeatIntervalMs ?? 25_000,
-      maxReplayBuffer: config.realtime?.maxReplayBuffer ?? 100
+      maxReplayBuffer: config.realtime?.maxReplayBuffer ?? 100,
+      allowClientPublish: config.realtime?.allowClientPublish ?? false,
+      allowQueryToken: config.realtime?.allowQueryToken ?? true,
+      cookieName: config.realtime?.cookieName,
+      ticketTtlMs: config.realtime?.ticketTtlMs ?? 30_000
     },
     logging: {
       level: config.logging?.level ?? (
@@ -97,6 +121,17 @@ export function resolveAstrakeConfig(config: AstrakeConfig, rootDir: string): Re
       exposeHeaders: config.cors?.exposeHeaders,
       maxAge: config.cors?.maxAge,
       passthrough: config.cors?.passthrough
+    },
+    upload: config.upload ? {
+      ...config.upload,
+      serveAt: config.upload.serveAt ?? "/__astrake/uploads",
+      auth: config.upload.auth ?? (config.auth.mode === "disabled" ? "public" : "protected"),
+      defaultMaxSize: config.upload.defaultMaxSize ?? "10MB",
+      defaultMaxCount: config.upload.defaultMaxCount ?? 20
+    } : undefined,
+    bulk: {
+      enabled: config.bulk?.enabled ?? true,
+      maxBatchSize: config.bulk?.maxBatchSize ?? 500
     },
     rateLimit: {
       enabled: config.rateLimit?.enabled ?? false,

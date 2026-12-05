@@ -43,7 +43,8 @@ describe("LP-04 Custom JWT Claims & afterVerify", () => {
     const app = server.app;
 
     // 1. Valid token, but plan !== "pro" (gets 402)
-    const tokenBasic = await sign({ sub: "u1", plan: "basic", companyId: "c1" }, secret);
+    const exp = Math.floor(Date.now() / 1000) + 3600;
+    const tokenBasic = await sign({ sub: "u1", plan: "basic", companyId: "c1", exp }, secret);
     const req1 = new Request("http://localhost/api/v1/widgets", {
       headers: { Authorization: `Bearer ${tokenBasic}` }
     });
@@ -57,7 +58,7 @@ describe("LP-04 Custom JWT Claims & afterVerify", () => {
 
     // 2. Valid token, plan === "pro" (gets 200)
     hookCalled = false;
-    const tokenPro = await sign({ sub: "u2", plan: "pro", companyId: "c2" }, secret);
+    const tokenPro = await sign({ sub: "u2", plan: "pro", companyId: "c2", exp }, secret);
     const req2 = new Request("http://localhost/api/v1/widgets", {
       headers: { Authorization: `Bearer ${tokenPro}` }
     });

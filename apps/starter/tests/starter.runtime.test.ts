@@ -193,14 +193,15 @@ describe("LP-04 · JWT afterVerify hook", () => {
       ]
     });
 
-    const memberToken = createJwt({ sub: "member-1", role: "member" }, secret);
+    const exp = Math.floor(Date.now() / 1000) + 3600;
+    const memberToken = createJwt({ sub: "member-1", role: "member", exp }, secret);
     const memberRes = await server.app.request("/api/v1/items", {
       headers: { Authorization: `Bearer ${memberToken}` }
     });
     expect(memberRes.status).toBe(403);
     expect(await memberRes.text()).toBe("Forbidden");
 
-    const adminToken = createJwt({ sub: "admin-1", role: "admin" }, secret);
+    const adminToken = createJwt({ sub: "admin-1", role: "admin", exp }, secret);
     const adminRes = await server.app.request("/api/v1/items", {
       headers: { Authorization: `Bearer ${adminToken}` }
     });

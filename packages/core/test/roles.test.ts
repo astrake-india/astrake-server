@@ -6,7 +6,8 @@ import { initAstrakeServer } from "../src/runtime";
 
 function createJwt(payload: Record<string, unknown>, secret: string): string {
   const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
-  const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const claims = { exp: Math.floor(Date.now() / 1000) + 3600, ...payload };
+  const body = Buffer.from(JSON.stringify(claims)).toString("base64url");
   const data = `${header}.${body}`;
   const key = new TextEncoder().encode(secret);
   const signature = new Bun.CryptoHasher("sha256", key).update(data).digest("base64url");

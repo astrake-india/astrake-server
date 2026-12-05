@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { initAstrakeServer } from "../src/runtime";
 
-async function createRealtimeFixture() {
+async function createRealtimeFixture(allowClientPublish = false) {
   const root = await mkdtemp(path.join(os.tmpdir(), "astrake-realtime-"));
   const routesDir = path.join(root, "routes");
   await mkdir(routesDir, { recursive: true });
@@ -24,7 +24,7 @@ async function createRealtimeFixture() {
     auth: { mode: "disabled" },
     database: { client: "sqlite", url: "sqlite://:memory:" },
     routes: { dir: routesDir },
-    realtime: { enabled: true }
+    realtime: { enabled: true, allowClientPublish }
   });
 }
 
@@ -53,8 +53,8 @@ async function createJwtRealtimeFixture() {
 }
 
 describe("realtime", () => {
-  test("publishes SSE and WebSocket messages", async () => {
-    const astrake = await createRealtimeFixture();
+  test("publishes SSE and WebSocket messages when allowClientPublish is enabled", async () => {
+    const astrake = await createRealtimeFixture(true);
     const httpServer = Bun.serve({
       port: 0,
       fetch: astrake.fetch,

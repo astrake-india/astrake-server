@@ -15,7 +15,7 @@ export * from "./query";
 export * from "./migrations";
 export * from "./sqlite-backup";
 export * from "./realtime";
-export { AstrakeDatabase, canonicalJson, type MigrationRecord } from "./db";
+export { AstrakeDatabase, canonicalJson, validateEncryptionKey, type MigrationRecord } from "./db";
 export * from "./rate-limit";
 export * from "./errors";
 export * from "./utils";
