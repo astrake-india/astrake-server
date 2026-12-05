@@ -53,8 +53,8 @@ From `astrake.config.ts` and resource definitions, the runtime mounts:
 - **REST CRUD** — `GET / POST /{base}/{version}/{resource}` and `GET / PUT / PATCH / DELETE /{base}/{version}/{resource}/:id`
 - **Bulk operations** — `POST /{base}/{version}/{resource}/bulk` (`create`, `update`, `delete`)
 - **CSV export** — `GET /{base}/{version}/{resource}/export/csv` *(when `export.csv` is enabled)*
-- **Multipart upload & serving** — `multipart/form-data` on `POST /{base}/{version}/{resource}` and `GET /__astrake/uploads/:filename` *(configurable via `upload.serveAt`)*
-- **Opt-in SSE & WebSocket streams** — `GET /{base}/{version}/{resource}/events` and `GET /{base}/{version}/{resource}/ws` *(when `realtime: { enabled: true }`)*
+- **Multipart upload & serving** — `multipart/form-data` on `POST` / `PUT` / `PATCH` `/{base}/{version}/{resource}` and `GET /__astrake/uploads/:filename` *(protected by default when auth is enabled; configurable via `upload.*`)*
+- **Opt-in SSE & WebSocket streams** — `GET /{base}/{version}/{resource}/events` (with single-use `POST /__astrake/realtime/ticket`), and `GET /{base}/{version}/{resource}/ws` *(when `realtime: { enabled: true }`)*
 - **OpenAPI 3.1.0 & minimal dev viewer** — `GET /__astrake/openapi.json` and `GET /__astrake/docs` *(enabled by default when `mode !== "production"`)*
 - **Health & Metrics** — `GET /health`, `GET /__astrake/health` (`SELECT 1` check), and `GET /__astrake/metrics` (`astrake_*` JSON or Prometheus text)
 
@@ -322,11 +322,11 @@ All helpers below are optional building blocks layered over Bun, Hono, Zod, and 
 | Scope & record checks | `permissions.scope`, `permissions.allow`, `permissions.allowRecord` |
 | AI HTTP wrapper | `ai.complete()`, `ai.chat()`, `ai.getUsage()` (`gemini`, `openai`, `anthropic`, `kilo`, `custom`) |
 | Query executor | `query.execute(descriptor, { auth, resources, database })` |
-| Plain-SQL & SFE migrations | `astrake-server migrate [--status \| --dry-run]`, `astrake-server sfe-prep` |
+| Plain-SQL, SFE & schema diff | `astrake-server migrate [--status \| --dry-run]`, `astrake-server sfe-prep`, `astrake-server schema:diff` |
 | Procedural module mounting | `mountModule(path, router, options)` + OpenAPI 3.1.0 merge |
-| Rate limiting | `rateLimit` config/middleware, `MemoryRateLimitStore`, `DatabaseRateLimitStore` |
+| Rate limiting | `rateLimit` config/middleware (`trustProxy`), `MemoryRateLimitStore`, `DatabaseRateLimitStore` |
 | Filtering & delta sync | `?field__gt=`, `__in`, `__like`, `?since=<ISO>` |
-| Hash-chained audit table | `auditHashChain`, `audit: { hashChain: true }`, `verifyAuditChain()` |
+| Hash-chained audit & sequences | `auditHashChain`, `auditImmutable`, `verifyAuditChain()`, `database.nextSequence()`, `database.withTransaction()` |
 | Policy & idempotency middlewares | `enforceSoD`, `requireThreshold`, `requireTimeWindow`, `requirePolicy`, `idempotency` |
 | Health, metrics & shutdown | `/health`, `/__astrake/health`, `/__astrake/metrics`, `stop()` / `shutdown()` |
 

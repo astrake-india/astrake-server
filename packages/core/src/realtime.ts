@@ -1,5 +1,11 @@
 import { verifyJwtToken } from "./auth";
-import type { ResourceEventPayload, AstrakeRealtime, SseAuthOptions } from "./types";
+import type {
+  AstrakeAuthResult,
+  AstrakeRealtime,
+  DefineResourceResult,
+  ResourceEventPayload,
+  SseAuthOptions
+} from "./types";
 import type { Context } from "hono";
 
 const textEncoder = new TextEncoder();
@@ -8,6 +14,8 @@ interface SseClient {
   controller: ReadableStreamDefaultController<Uint8Array>;
   tenantId?: string;
   scope?: { field: string; value: unknown };
+  roles?: string[];
+  resourceDef?: DefineResourceResult;
   heartbeatTimer?: ReturnType<typeof setInterval>;
 }
 
@@ -19,24 +27,72 @@ interface SocketLike {
 interface SocketMeta {
   tenantId?: string;
   scope?: { field: string; value: unknown };
+  roles?: string[];
+  resourceDef?: DefineResourceResult;
 }
 
 interface ReplayEntry {
   id: number;
-  encoded: string;
+  payload: ResourceEventPayload;
+  encoded?: string;
   tenantId?: string;
   record?: Record<string, unknown>;
+  scope?: Record<string, unknown>;
+  resourceDef?: DefineResourceResult;
+}
+
+interface SseTicketEntry {
+  auth: AstrakeAuthResult;
+  expiresAt: number;
 }
 
 export interface RealtimeHubOptions {
   heartbeatIntervalMs?: number;
   maxReplayBuffer?: number;
+  maxTickets?: number;
+}
+
+function sanitizeRecordForSubscriber(
+  record: Record<string, unknown>,
+  resourceDef?: DefineResourceResult,
+  roles: string[] = []
+): Record<string, unknown> {
+  if (!resourceDef) return record;
+  const excluded = new Set(resourceDef.excludeFields ?? []);
+  const isSuper = roles.includes("super-admin");
+  const out: Record<string, unknown> = { ...record };
+
+  for (const [name, field] of Object.entries(resourceDef.fields)) {
+    if (field.hidden || field.writeOnly || field.encrypted || excluded.has(name)) {
+      delete out[name];
+      continue;
+    }
+    if (field.visibleTo && field.visibleTo.length > 0 && !isSuper) {
+      if (!field.visibleTo.some((r) => roles.includes(r))) {
+        delete out[name];
+      }
+    }
+  }
+  return out;
+}
+
+function sanitizePayloadForSubscriber(
+  payload: ResourceEventPayload,
+  resourceDef?: DefineResourceResult,
+  roles: string[] = []
+): ResourceEventPayload {
+  if (!payload.record || !resourceDef) return payload;
+  return {
+    ...payload,
+    record: sanitizeRecordForSubscriber(payload.record, resourceDef, roles)
+  };
 }
 
 function matchesClientFilter(
   clientMeta: { tenantId?: string; scope?: { field: string; value: unknown } },
   eventTenantId?: string,
-  record?: Record<string, unknown>
+  record?: Record<string, unknown>,
+  eventScope?: Record<string, unknown>
 ): boolean {
   if (eventTenantId !== undefined && clientMeta.tenantId !== undefined && clientMeta.tenantId !== eventTenantId) {
     return false;
@@ -44,8 +100,11 @@ function matchesClientFilter(
   if (eventTenantId !== undefined && clientMeta.tenantId === undefined) {
     return false;
   }
-  if (clientMeta.scope && record && clientMeta.scope.field in record) {
-    if (record[clientMeta.scope.field] !== clientMeta.scope.value) {
+  if (clientMeta.scope) {
+    if (record && clientMeta.scope.field in record && record[clientMeta.scope.field] !== clientMeta.scope.value) {
+      return false;
+    }
+    if (eventScope && clientMeta.scope.field in eventScope && eventScope[clientMeta.scope.field] !== clientMeta.scope.value) {
       return false;
     }
   }
@@ -58,9 +117,11 @@ export class AstrakeRealtimeHub implements AstrakeRealtime {
   private readonly sockets = new Map<string, Set<SocketLike>>();
   private readonly socketMeta = new WeakMap<SocketLike, SocketMeta>();
   private readonly replayBuffers = new Map<string, ReplayEntry[]>();
+  private readonly tickets = new Map<string, SseTicketEntry>();
   private eventSeq = 0;
   private readonly heartbeatIntervalMs: number;
   private readonly maxReplayBuffer: number;
+  private readonly maxTickets: number;
 
   constructor(
     private readonly authSecret?: string,
@@ -68,6 +129,43 @@ export class AstrakeRealtimeHub implements AstrakeRealtime {
   ) {
     this.heartbeatIntervalMs = options?.heartbeatIntervalMs ?? 25_000;
     this.maxReplayBuffer = options?.maxReplayBuffer ?? 100;
+    this.maxTickets = options?.maxTickets ?? 10_000;
+  }
+
+  issueTicket(auth: AstrakeAuthResult, ttlMs = 30_000): { ticket: string; expiresAt: number } {
+    const now = Date.now();
+    if (this.tickets.size >= this.maxTickets) {
+      for (const [k, v] of this.tickets.entries()) {
+        if (now > v.expiresAt) this.tickets.delete(k);
+      }
+      while (this.tickets.size >= this.maxTickets) {
+        const oldest = this.tickets.keys().next().value;
+        if (oldest === undefined) break;
+        this.tickets.delete(oldest);
+      }
+    }
+    const bytes = new Uint8Array(32);
+    crypto.getRandomValues(bytes);
+    const ticket = Buffer.from(bytes).toString("base64url");
+    const expiresAt = now + ttlMs;
+    this.tickets.set(ticket, { auth, expiresAt });
+    return { ticket, expiresAt };
+  }
+
+  consumeTicket(ticket: string): AstrakeAuthResult | null {
+    const entry = this.tickets.get(ticket);
+    if (!entry) return null;
+    this.tickets.delete(ticket);
+    if (Date.now() > entry.expiresAt) return null;
+    return entry.auth;
+  }
+
+  private safeSocketSend(channel: string, socket: SocketLike, data: string): void {
+    try {
+      socket.send(data);
+    } catch {
+      this.detachSocket(channel, socket);
+    }
   }
 
   private recordReplay(channel: string, entry: ReplayEntry): void {
@@ -80,23 +178,33 @@ export class AstrakeRealtimeHub implements AstrakeRealtime {
     this.replayBuffers.set(channel, buf);
   }
 
-  publish(payload: ResourceEventPayload): void {
+  publish(payload: ResourceEventPayload, resource?: DefineResourceResult): void {
+    const basePayload = resource && payload.record
+      ? {
+          ...payload,
+          record: sanitizeRecordForSubscriber(payload.record, resource, ["super-admin"])
+        }
+      : payload;
+
     const resourceListeners = this.listeners.get(payload.resource) ?? new Set();
     for (const listener of resourceListeners) {
-      listener(payload);
+      listener(basePayload);
     }
 
     const seq = ++this.eventSeq;
-    const encoded = `id: ${seq}\nevent: ${payload.action}\ndata: ${JSON.stringify(payload)}\n\n`;
     this.recordReplay(payload.resource, {
       id: seq,
-      encoded,
+      payload: basePayload,
       tenantId: payload.tenantId,
-      record: payload.record
+      record: basePayload.record,
+      scope: payload.scope,
+      resourceDef: resource
     });
 
     for (const client of this.sseClients.get(payload.resource) ?? new Set()) {
-      if (matchesClientFilter(client, payload.tenantId, payload.record)) {
+      if (matchesClientFilter(client, payload.tenantId, payload.record, payload.scope)) {
+        const scopedPayload = sanitizePayloadForSubscriber(basePayload, client.resourceDef ?? resource, client.roles ?? []);
+        const encoded = `id: ${seq}\nevent: ${payload.action}\ndata: ${JSON.stringify(scopedPayload)}\n\n`;
         try {
           client.controller.enqueue(textEncoder.encode(encoded));
         } catch {
@@ -105,11 +213,12 @@ export class AstrakeRealtimeHub implements AstrakeRealtime {
       }
     }
 
-    const message = JSON.stringify({ id: seq, type: payload.action, payload });
     for (const socket of this.sockets.get(payload.resource) ?? new Set()) {
       const meta = this.socketMeta.get(socket) ?? {};
-      if (matchesClientFilter(meta, payload.tenantId, payload.record)) {
-        socket.send(message);
+      if (matchesClientFilter(meta, payload.tenantId, payload.record, payload.scope)) {
+        const scopedPayload = sanitizePayloadForSubscriber(basePayload, meta.resourceDef ?? resource, meta.roles ?? []);
+        const message = JSON.stringify({ id: seq, type: payload.action, payload: scopedPayload });
+        this.safeSocketSend(payload.resource, socket, message);
       }
     }
   }
@@ -118,7 +227,11 @@ export class AstrakeRealtimeHub implements AstrakeRealtime {
     const seq = ++this.eventSeq;
     const encoded = `id: ${seq}\nevent: message\ndata: ${JSON.stringify({ topic, data })}\n\n`;
     const message = JSON.stringify({ id: seq, type: "message", topic, data });
-    this.recordReplay(topic, { id: seq, encoded });
+    this.recordReplay(topic, {
+      id: seq,
+      payload: { resource: topic, action: "message", message: data },
+      encoded
+    });
 
     for (const client of this.sseClients.get(topic) ?? new Set()) {
       try {
@@ -128,7 +241,7 @@ export class AstrakeRealtimeHub implements AstrakeRealtime {
       }
     }
     for (const socket of this.sockets.get(topic) ?? new Set()) {
-      socket.send(message);
+      this.safeSocketSend(topic, socket, message);
     }
     for (const client of this.sseClients.get("*") ?? new Set()) {
       try {
@@ -138,7 +251,7 @@ export class AstrakeRealtimeHub implements AstrakeRealtime {
       }
     }
     for (const socket of this.sockets.get("*") ?? new Set()) {
-      socket.send(message);
+      this.safeSocketSend("*", socket, message);
     }
   }
 
@@ -149,8 +262,9 @@ export class AstrakeRealtimeHub implements AstrakeRealtime {
     const encoded = `id: ${seq}\nevent: ${topic}\ndata: ${JSON.stringify({ tenantId, topic, data })}\n\n`;
     const message = JSON.stringify({ id: seq, type: "message", tenantId, topic, data });
 
-    this.recordReplay(channel, { id: seq, encoded, tenantId });
-    this.recordReplay(topic, { id: seq, encoded, tenantId });
+    const replayPayload: ResourceEventPayload = { resource: topic, action: "message", message: data, tenantId };
+    this.recordReplay(channel, { id: seq, payload: replayPayload, encoded, tenantId });
+    this.recordReplay(topic, { id: seq, payload: replayPayload, encoded, tenantId });
 
     for (const ch of [channel, wildcardChannel]) {
       for (const client of this.sseClients.get(ch) ?? new Set()) {
@@ -161,7 +275,7 @@ export class AstrakeRealtimeHub implements AstrakeRealtime {
         }
       }
       for (const socket of this.sockets.get(ch) ?? new Set()) {
-        socket.send(message);
+        this.safeSocketSend(ch, socket, message);
       }
     }
 
@@ -178,7 +292,7 @@ export class AstrakeRealtimeHub implements AstrakeRealtime {
       for (const socket of this.sockets.get(ch) ?? new Set()) {
         const meta = this.socketMeta.get(socket);
         if (meta?.tenantId === tenantId) {
-          socket.send(message);
+          this.safeSocketSend(ch, socket, message);
         }
       }
     }
@@ -224,7 +338,8 @@ export class AstrakeRealtimeHub implements AstrakeRealtime {
       } else {
         const authHeader = c.req.header("authorization");
         if (authHeader) {
-          token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : authHeader;
+          const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+          token = bearerMatch ? bearerMatch[1]!.trim() : authHeader.trim();
         }
       }
 
@@ -236,7 +351,7 @@ export class AstrakeRealtimeHub implements AstrakeRealtime {
         return Response.json({ ok: false, error: "No JWT secret configured" }, { status: 503 });
       }
       try {
-        const claims = await verifyJwtToken(token, secret);
+        const claims = await verifyJwtToken(token, secret, { allowNoExpiry: authOpts.allowNoExpiry });
         if (!resolvedTenantId) {
           const jwtTenant = claims.tenant_id ?? claims.tenantId ?? claims.companyId;
           if (typeof jwtTenant === "string") {
@@ -254,7 +369,9 @@ export class AstrakeRealtimeHub implements AstrakeRealtime {
 
     const client: Partial<SseClient> = {
       tenantId: resolvedTenantId,
-      scope: authOpts.scope
+      scope: authOpts.scope,
+      roles: authOpts.roles,
+      resourceDef: authOpts.resource
     };
 
     const stream = new ReadableStream<Uint8Array>({
@@ -270,8 +387,13 @@ export class AstrakeRealtimeHub implements AstrakeRealtime {
         if (!Number.isNaN(lastEventId)) {
           const buffer = this.replayBuffers.get(resource) ?? [];
           for (const entry of buffer) {
-            if (entry.id > lastEventId && matchesClientFilter(fullClient, entry.tenantId, entry.record)) {
-              controller.enqueue(textEncoder.encode(entry.encoded));
+            if (entry.id > lastEventId && matchesClientFilter(fullClient, entry.tenantId, entry.record, entry.scope)) {
+              const out = entry.encoded ?? (
+                `id: ${entry.id}\nevent: ${entry.payload.action}\ndata: ${JSON.stringify(
+                  sanitizePayloadForSubscriber(entry.payload, fullClient.resourceDef ?? entry.resourceDef, fullClient.roles ?? [])
+                )}\n\n`
+              );
+              controller.enqueue(textEncoder.encode(out));
             }
           }
         }

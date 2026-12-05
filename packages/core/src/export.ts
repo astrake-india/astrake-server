@@ -12,10 +12,20 @@ import type { DefineResourceResult, ResourceExportCsvOptions } from "./types";
  * Wraps in double-quotes and escapes internal double-quotes if the value
  * contains commas, double-quotes, or newline characters.
  */
-function escapeCsvValue(value: unknown): string {
+function escapeCsvValue(value: unknown, neutralizeFormulas = true): string {
   if (value === null || value === undefined) return "";
-  const str =
+  let str =
     typeof value === "object" ? JSON.stringify(value) : String(value);
+
+  if (
+    neutralizeFormulas &&
+    typeof value === "string" &&
+    /^[=+\-@\t\r]/.test(str) &&
+    !/^-?\d+(\.\d+)?$/.test(str.trim())
+  ) {
+    str = `'${str}`;
+  }
+
   // RFC 4180 §2.7: fields containing COMMA, DQUOTE, or CRLF must be enclosed in DQUOTE
   if (str.includes(",") || str.includes('"') || str.includes("\n") || str.includes("\r")) {
     return `"${str.replace(/"/g, '""')}"`;
@@ -40,21 +50,29 @@ export function exportToCsv(
   resource: DefineResourceResult,
   options?: ResourceExportCsvOptions
 ): string {
+  const excluded = new Set(resource.excludeFields ?? []);
+  const isBlockedColumn = (col: string): boolean => {
+    if (excluded.has(col)) return true;
+    const f = resource.fields[col];
+    return Boolean(f?.hidden || f?.writeOnly || f?.encrypted);
+  };
+
   let columns: string[];
 
   if (options?.columns && options.columns.length > 0) {
-    columns = options.columns;
+    columns = options.columns.filter((col) => !isBlockedColumn(col));
   } else {
-    // Default: id + all non-hidden schema fields + timestamps
+    // Default: id + all non-hidden, non-writeOnly, non-encrypted, non-excluded schema fields + timestamps
     const schemaColumns = Object.entries(resource.fields)
-      .filter(([, field]) => !field.hidden)
+      .filter(([name]) => !isBlockedColumn(name))
       .map(([name]) => name);
     columns = ["id", ...schemaColumns, "createdAt", "updatedAt"];
   }
 
+  const neutralizeFormulas = options?.neutralizeFormulas !== false;
   const header = columns.join(",");
   const rows = records.map((record) =>
-    columns.map((col) => escapeCsvValue(record[col])).join(",")
+    columns.map((col) => escapeCsvValue(record[col], neutralizeFormulas)).join(",")
   );
 
   return [header, ...rows].join("\r\n");

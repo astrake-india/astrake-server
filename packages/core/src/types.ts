@@ -9,12 +9,13 @@ export type FilterOperator =
   | "eq" | "neq" | "gt" | "gte" | "lt" | "lte"
   | "in" | "nin" | "like" | "ilike" | "isnull" | "notnull";
 
-export type FieldType = "string" | "number" | "boolean" | "json" | "datetime" | "file" | "file[]";
+export type FieldType = "string" | "number" | "decimal" | "boolean" | "json" | "datetime" | "file" | "file[]";
 
 export interface FileFieldOptions {
   accept?: string[];       // e.g. ["image/*", ".pdf"]
   maxSize?: string;        // e.g. "10MB"
   maxCount?: number;       // max files for file[] fields
+  public?: boolean;        // mark uploaded files from this field as publicly readable
 }
 
 export interface ResourceField {
@@ -26,7 +27,13 @@ export interface ResourceField {
   searchable?: boolean;
   default?: unknown;
   hidden?: boolean;
+  writeOnly?: boolean;
+  encrypted?: boolean;
   readOnly?: boolean;
+  createOnly?: boolean;
+  immutable?: boolean;
+  precision?: number;
+  scale?: number;
   unique?: boolean;
   indexed?: boolean;
   visibleTo?: string[];
@@ -65,6 +72,8 @@ export interface ResourceExportCsvOptions {
   filename?: string;    // download filename; defaults to "{resource}-export.csv"
   /** Maximum rows to export. Defaults to 10_000. */
   maxRows?: number;
+  /** Prefix spreadsheet formula triggers (=, +, -, @, \t, \r) on non-numeric strings with a single quote. Defaults to true. */
+  neutralizeFormulas?: boolean;
 }
 
 export type ResourceExportConfig = {
@@ -83,21 +92,38 @@ export interface ResourceAuth {
   mode?: "inherit" | "public" | "protected";
 }
 
+export interface ResourceHookServices {
+  email?: AstrakeEmailService;
+  ai?: AstrakeAIService;
+  logger: import("./logger").AstrakeLogger;
+  events: TypedEventEmitter<AstrakeEventMap>;
+  realtime: AstrakeRealtime;
+}
+
 export interface ResourceHookContext<TFields extends ResourceFields = ResourceFields> {
   input: Record<string, unknown>;
   id?: string;
+  operation?: "create" | "update" | "delete";
+  existing?: Record<string, unknown>;
+  result?: Record<string, unknown>;
+  state: Record<string, unknown>;
   auth?: AstrakeAuthResult;
   resource: ResourceSchema<TFields>;
   database: import("./db").AstrakeDatabase;
+  tx?: AstrakeSqlTransaction;
+  services?: ResourceHookServices;
+  onCommit: (fn: () => Promise<void> | void) => void;
 }
 
+export type HookContext<TFields extends ResourceFields = ResourceFields> = ResourceHookContext<TFields>;
+
 export interface ResourceHooks<TFields extends ResourceFields = ResourceFields> {
-  beforeCreate?(ctx: ResourceHookContext<TFields>): Promise<Record<string, unknown>> | Record<string, unknown>;
-  afterCreate?(record: Record<string, unknown>): Promise<void> | void;
-  beforeUpdate?(ctx: ResourceHookContext<TFields>): Promise<Record<string, unknown>> | Record<string, unknown>;
-  afterUpdate?(record: Record<string, unknown>): Promise<void> | void;
+  beforeCreate?(ctx: ResourceHookContext<TFields>): Promise<Record<string, unknown> | void> | Record<string, unknown> | void;
+  afterCreate?(record: Record<string, unknown>, ctx?: ResourceHookContext<TFields>): Promise<void> | void;
+  beforeUpdate?(ctx: ResourceHookContext<TFields>): Promise<Record<string, unknown> | void> | Record<string, unknown> | void;
+  afterUpdate?(record: Record<string, unknown>, ctx?: ResourceHookContext<TFields>): Promise<void> | void;
   beforeDelete?(ctx: ResourceHookContext<TFields>): Promise<void> | void;
-  afterDelete?(record: Record<string, unknown>): Promise<void> | void;
+  afterDelete?(record: Record<string, unknown>, ctx?: ResourceHookContext<TFields>): Promise<void> | void;
 }
 
 export type ResourceMethod = "GET_LIST" | "GET_ONE" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -208,7 +234,8 @@ export interface ResourceSchema<TFields extends ResourceFields = ResourceFields>
   };
   computed?: ComputedFields;
   relations?: Record<string, ResourceRelation>;
-  bulk?: { transactional?: boolean };
+  transactional?: boolean;
+  bulk?: boolean | { enabled?: boolean; transactional?: boolean; maxBatchSize?: number };
   export?: ResourceExportConfig;
   updateMethod?: "put" | "patch" | "both";
 }
@@ -264,6 +291,8 @@ export type AstrakeAuthConfig = {
       issuer?: string;
       audience?: string;
       clockSkewSeconds?: number;
+      /** Opt-in to accept JWTs without an `exp` claim (default: false — `exp` required). */
+      allowNoExpiry?: boolean;
       claimMapping?: JwtClaimMapping;
       /**
        * Declare additional JWT payload fields that your application embeds.
@@ -300,6 +329,20 @@ export interface SqlitePragmasConfig {
 /**
  * Configuration for database connections.
  */
+export interface SchemaDiffEntry {
+  resource: string;
+  table: string;
+  missingTable?: boolean;
+  missingColumns: string[];
+  extraColumns: string[];
+  typeMismatches: Array<{ column: string; expected: string; actual: string }>;
+}
+
+export interface SchemaDiffReport {
+  hasDrift: boolean;
+  entries: SchemaDiffEntry[];
+}
+
 export type AstrakeDatabaseConfig =
   | {
       client: "sqlite";
@@ -308,6 +351,8 @@ export type AstrakeDatabaseConfig =
       maxRetainedBackups?: number;
       pragmas?: SqlitePragmasConfig;
       auditHashChain?: boolean;
+      auditImmutable?: boolean;
+      schemaCheck?: "off" | "warn" | "strict";
       maxRows?: number;
       onMaxRows?: "throw" | "truncate" | "warn";
       statementTimeoutMs?: number;
@@ -317,6 +362,8 @@ export type AstrakeDatabaseConfig =
       url: string;
       autoBackup?: boolean;
       auditHashChain?: boolean;
+      auditImmutable?: boolean;
+      schemaCheck?: "off" | "warn" | "strict";
       maxRows?: number;
       onMaxRows?: "throw" | "truncate" | "warn";
       statementTimeoutMs?: number;
@@ -326,6 +373,8 @@ export type AstrakeDatabaseConfig =
       url: string;
       autoBackup?: boolean;
       auditHashChain?: boolean;
+      auditImmutable?: boolean;
+      schemaCheck?: "off" | "warn" | "strict";
       pool?: { min?: number; max?: number; idleTimeout?: number };
       schema?: string;
       ssl?: boolean | { ca?: string; cert?: string; key?: string; rejectUnauthorized?: boolean };
@@ -337,12 +386,19 @@ export type AstrakeDatabaseConfig =
 export interface SchedulerContext {
   database: import("./db").AstrakeDatabase;
   logger: import("./logger").AstrakeLogger;
+  email?: AstrakeEmailService;
+  ai?: AstrakeAIService;
+  events?: TypedEventEmitter<AstrakeEventMap>;
+  realtime?: AstrakeRealtime;
+  config?: ResolvedAstrakeConfig;
 }
 
 export interface AstrakeScheduledTask {
   name: string;
   /** Standard 5-field cron expression (e.g. "0/5 * * * *" for every 5 minutes) */
   cron: string;
+  /** Optional IANA timezone (e.g. "Asia/Kolkata") overriding global scheduleOptions.timezone */
+  timezone?: string;
   log?: boolean;
   handler: (ctx: SchedulerContext) => Promise<void>;
   onError?: (err: unknown, ctx: SchedulerContext) => Promise<void> | void;
@@ -401,11 +457,25 @@ export interface AstrakeMigrationsConfig {
  * });
  * ```
  */
+export interface AstrakeUploadConfig {
+  dir: string;                 // local directory to write uploaded files
+  serveAt?: string;            // URL prefix to serve files (default: /__astrake/uploads)
+  auth?: "protected" | "public"; // default: "protected" when auth is enabled
+  publicPrefixes?: string[];   // filename prefixes served without auth
+  defaultMaxSize?: string;     // default: "10MB"
+  defaultMaxCount?: number;    // default: 20
+  allowedMimeTypes?: string[]; // global MIME allowlist
+  allowedExtensions?: string[]; // global extension allowlist
+  blockedExtensions?: string[]; // overrides default dangerous extension blocklist
+  inlineMimeTypes?: string[];  // MIME types allowed to use Content-Disposition: inline
+}
+
 export interface AstrakeConfig {
   name: string;
   mode: AstrakeMode;
   server?: {
     port?: number;
+    trustProxy?: boolean | string[];
   };
   api: {
     base: string;
@@ -431,6 +501,14 @@ export interface AstrakeConfig {
     heartbeatIntervalMs?: number;
     /** Max buffered events per resource/topic for Last-Event-ID replay (default: 100) */
     maxReplayBuffer?: number;
+    /** Allow WebSocket clients to publish messages for rebroadcast (default: false) */
+    allowClientPublish?: boolean;
+    /** Allow legacy `?token=` JWT query parameter on SSE endpoints (default: true, deprecated) */
+    allowQueryToken?: boolean;
+    /** Optional httpOnly cookie name carrying bearer JWT for SSE/upload auth */
+    cookieName?: string;
+    /** TTL in ms for single-use SSE auth tickets (default: 30000) */
+    ticketTtlMs?: number;
   };
   admin?: {
     enabled?: boolean;
@@ -438,6 +516,10 @@ export interface AstrakeConfig {
   };
   email?: AstrakeEmailConfig;
   ai?: AstrakeAIConfig;
+  encryption?: {
+    /** AES-256-GCM key (>= 32 bytes UTF-8, 64-char hex, or 32-byte base64) */
+    key: string;
+  };
   logging?: {
     level?: "silent" | "minimal" | "verbose";
   };
@@ -456,11 +538,15 @@ export interface AstrakeConfig {
     enabled?: boolean;
     tenantIdField?: string;
   };
-  upload?: {
-    dir: string;          // local directory to write uploaded files
-    serveAt?: string;     // URL prefix to serve files (default: /__astrake/uploads)
+  upload?: AstrakeUploadConfig;
+  bulk?: {
+    enabled?: boolean;
+    maxBatchSize?: number;
   };
   schedule?: AstrakeScheduledTask[];
+  scheduleOptions?: {
+    timezone?: string;
+  };
   migrations?: AstrakeMigrationsConfig;
   /** Enable SHA-256 cryptographic hash chaining on _audit_logs globally */
   auditHashChain?: boolean;
@@ -474,11 +560,12 @@ export interface AstrakeConfig {
 
 export type AstrakeServerConfig = AstrakeConfig;
 
-export interface ResolvedAstrakeConfig extends Omit<AstrakeConfig, "database"> {
+export interface ResolvedAstrakeConfig extends Omit<AstrakeConfig, "database" | "upload"> {
   rootDir: string;
   database: AstrakeDatabaseConfig & { autoBackup: boolean };
   server: {
     port: number;
+    trustProxy: boolean | string[];
   };
   docs: {
     enabled: boolean;
@@ -491,6 +578,10 @@ export interface ResolvedAstrakeConfig extends Omit<AstrakeConfig, "database"> {
     websocketSuffix: string;
     heartbeatIntervalMs: number;
     maxReplayBuffer: number;
+    allowClientPublish: boolean;
+    allowQueryToken: boolean;
+    cookieName?: string;
+    ticketTtlMs: number;
   };
   logging: {
     level: "silent" | "minimal" | "verbose";
@@ -507,6 +598,16 @@ export interface ResolvedAstrakeConfig extends Omit<AstrakeConfig, "database"> {
   multiTenancy?: {
     enabled: boolean;
     tenantIdField: string;
+  };
+  upload?: AstrakeUploadConfig & {
+    serveAt: string;
+    auth: "protected" | "public";
+    defaultMaxSize: string;
+    defaultMaxCount: number;
+  };
+  bulk: {
+    enabled: boolean;
+    maxBatchSize: number;
   };
   migrations: {
     /** Absolute resolved path to migrations directory */
@@ -595,10 +696,13 @@ export type SseAuthOptions = (
   heartbeatIntervalMs?: number;
   tenantId?: string;
   scope?: { field: string; value: unknown };
+  roles?: string[];
+  resource?: DefineResourceResult;
+  allowNoExpiry?: boolean;
 };
 
 export interface AstrakeRealtime {
-  publish(payload: ResourceEventPayload): void;
+  publish(payload: ResourceEventPayload, resource?: DefineResourceResult): void;
   publishToTenant(tenantId: string, topic: string, data: unknown): void;
   subscribe(resource: string, listener: (payload: ResourceEventPayload) => void): () => void;
   broadcast(topic: string, data: unknown): void;
@@ -609,6 +713,8 @@ export interface AstrakeRealtime {
     c?: Context,
     options?: SseAuthOptions
   ): Promise<Response>;
+  issueTicket(auth: AstrakeAuthResult, ttlMs?: number): { ticket: string; expiresAt: number };
+  consumeTicket(ticket: string): AstrakeAuthResult | null;
   close(): void;
 }
 
@@ -627,6 +733,7 @@ export interface MountModuleOptions {
     disabled?: boolean;
     max?: number;
     windowMs?: number;
+    keyFn?: (c: Context) => string;
   };
   audit?: boolean | {
     hashChain?: boolean;
@@ -686,6 +793,8 @@ export interface AstrakeModuleContext {
   db: import("./db").AstrakeDatabase;
   auth: AstrakeAuthConfig;
   ai?: AstrakeAIService;
+  email?: AstrakeEmailService;
+  events?: TypedEventEmitter<AstrakeEventMap>;
   realtime?: AstrakeRealtime;
   logAudit: (opts: AuditLogOpts, options?: { strict?: boolean; hashChain?: boolean }) => Promise<void> | void;
 }

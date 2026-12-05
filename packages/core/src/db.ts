@@ -1,10 +1,15 @@
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { SQL } from "bun";
+import { AstrakeHttpError } from "./errors";
 import type {
   DefineResourceResult,
   AstrakeDatabaseConfig,
   AstrakeEventMap,
+  AstrakeSqlTransaction,
   RequestAudit,
   ResourceField,
+  SchemaDiffEntry,
+  SchemaDiffReport,
   TransactionEventPayload,
   TypedEventEmitter,
   AuditLogRecord,
@@ -37,10 +42,42 @@ function quoteIdentifier(client: DbClient, identifier: string): string {
   return client === "postgresql" ? `"${safe}"` : `\`${safe}\``;
 }
 
-function sqlTextType(client: DbClient, field: ResourceField): string {
+export function validateEncryptionKey(key: string): Buffer {
+  if (!key || typeof key !== "string") {
+    throw new Error("Encryption key must be a non-empty string of at least 32 bytes.");
+  }
+  if (/^[0-9a-fA-F]{64}$/.test(key)) {
+    return Buffer.from(key, "hex");
+  }
+  if (/^[A-Za-z0-9+/]+=*$/.test(key)) {
+    const decoded = Buffer.from(key, "base64");
+    if (decoded.length === 32) {
+      return decoded;
+    }
+  }
+  const utf8 = Buffer.from(key, "utf8");
+  if (utf8.length < 32) {
+    throw new Error("Encryption key must be at least 32 bytes.");
+  }
+  return utf8.length === 32 ? utf8 : createHash("sha256").update(utf8).digest();
+}
+
+function formatPrecisionScale(field: ResourceField, fieldName?: string): string | null {
+  if (field.precision === undefined && field.scale === undefined) return null;
+  const p = field.precision ?? 18;
+  const s = field.scale ?? 0;
+  if (!Number.isInteger(p) || p < 1 || !Number.isInteger(s) || s < 0 || s > p) {
+    throw new Error(`Invalid precision/scale (${field.precision}, ${field.scale}) on field "${fieldName ?? "unknown"}".`);
+  }
+  return field.scale !== undefined ? `(${p},${s})` : `(${p})`;
+}
+
+function sqlTextType(client: DbClient, field: ResourceField, fieldName?: string): string {
+  const ps = formatPrecisionScale(field, fieldName);
   if (client === "postgresql") {
     switch (field.type) {
-      case "number":   return "NUMERIC";
+      case "decimal":
+      case "number":   return ps ? `NUMERIC${ps}` : "NUMERIC";
       case "boolean":  return "BOOLEAN";
       case "json":     return "JSONB";
       case "datetime": return "TIMESTAMPTZ";
@@ -50,8 +87,18 @@ function sqlTextType(client: DbClient, field: ResourceField): string {
     }
   }
   switch (field.type) {
+    case "decimal":
+      if (client === "mysql") {
+        const p = field.precision ?? 18;
+        const s = field.scale ?? 2;
+        return `DECIMAL(${p},${s})`;
+      }
+      return "TEXT";
     case "number":
-      return client === "mysql" ? "DOUBLE" : "REAL";
+      if (client === "mysql") {
+        return ps ? `DECIMAL${field.scale !== undefined ? `(${field.precision ?? 18},${field.scale})` : `(${field.precision ?? 18},0)`}` : "DOUBLE";
+      }
+      return "REAL";
     case "boolean":
       return client === "mysql" ? "BOOLEAN" : "INTEGER";
     case "json":
@@ -67,12 +114,29 @@ function sqlTextType(client: DbClient, field: ResourceField): string {
   }
 }
 
+function escapeSqlString(client: DbClient, str: string): string {
+  const escaped = client === "mysql"
+    ? str.replace(/\\/g, "\\\\").replace(/'/g, "''")
+    : str.replace(/'/g, "''");
+  return `'${escaped}'`;
+}
+
 function escapeValue(client: DbClient, value: unknown, field?: ResourceField): string {
   if (value === null || value === undefined) {
     return "NULL";
   }
+  if (field?.type === "decimal") {
+    const raw = typeof value === "number" ? (Number.isFinite(value) ? String(value) : "") : typeof value === "string" ? value.trim() : "";
+    if (!/^-?\d+(\.\d+)?$/.test(raw)) {
+      throw new AstrakeHttpError(400, "INVALID_DECIMAL", `Invalid decimal value "${String(value)}".`);
+    }
+    return client === "sqlite" ? `'${raw}'` : raw;
+  }
+  if (field?.type === "file[]" && Array.isArray(value)) {
+    return escapeSqlString(client, JSON.stringify(value));
+  }
   if (field?.type === "json") {
-    return `'${JSON.stringify(value).replace(/'/g, "''")}'`;
+    return escapeSqlString(client, JSON.stringify(value));
   }
   if (field?.type === "boolean") {
     return client === "postgresql" ? (value ? "TRUE" : "FALSE") : (value ? "1" : "0");
@@ -80,10 +144,18 @@ function escapeValue(client: DbClient, value: unknown, field?: ResourceField): s
   if (typeof value === "number") {
     return Number.isFinite(value) ? String(value) : "NULL";
   }
-  return `'${String(value).replace(/'/g, "''")}'`;
+  return escapeSqlString(client, String(value));
 }
 
-function normalizeRecord(record: Record<string, unknown>, resource: DefineResourceResult): Record<string, unknown> {
+function isHiddenOrPrivateField(field: ResourceField, fieldName: string, excluded: Set<string>): boolean {
+  return Boolean(field.hidden || field.writeOnly || field.encrypted || excluded.has(fieldName));
+}
+
+function normalizeRecord(
+  record: Record<string, unknown>,
+  resource: DefineResourceResult,
+  options?: { includeInternal?: boolean }
+): Record<string, unknown> {
   const excluded = new Set(resource.excludeFields ?? []);
   const normalized: Record<string, unknown> = {
     id: record.id,
@@ -92,12 +164,25 @@ function normalizeRecord(record: Record<string, unknown>, resource: DefineResour
   };
 
   for (const [fieldName, field] of Object.entries(resource.fields)) {
-    if (field.hidden || excluded.has(fieldName)) continue;
+    if (!options?.includeInternal && isHiddenOrPrivateField(field, fieldName, excluded)) continue;
     const raw = record[fieldName];
     if (field.type === "boolean") {
       normalized[fieldName] = raw === true || raw === 1 || raw === "1";
+    } else if (field.type === "decimal") {
+      normalized[fieldName] = raw === null || raw === undefined ? raw : String(raw);
     } else if (field.type === "number") {
       normalized[fieldName] = raw === null || raw === undefined ? raw : Number(raw);
+    } else if (field.type === "file[]") {
+      if (typeof raw === "string") {
+        try {
+          const parsed = JSON.parse(raw);
+          normalized[fieldName] = Array.isArray(parsed) ? parsed : raw;
+        } catch {
+          normalized[fieldName] = raw;
+        }
+      } else {
+        normalized[fieldName] = raw;
+      }
     } else if (field.type === "json") {
       if (typeof raw === "string") {
         try {
@@ -118,7 +203,14 @@ function normalizeRecord(record: Record<string, unknown>, resource: DefineResour
 
 function buildWhereClause(client: DbClient, resource: DefineResourceResult, filters: URLSearchParams, searchTerm?: string): string[] {
   const reservedParams = new Set(["page", "pageSize", "limit", "sort", "search", "include", "cursor", "since"]);
-  const filterable = new Set(resource.query?.filterable ?? Object.keys(resource.fields).filter((key) => resource.fields[key]!.filterable));
+  const excluded = new Set(resource.excludeFields ?? []);
+  const filterable = new Set(
+    (resource.query?.filterable ?? Object.keys(resource.fields).filter((key) => resource.fields[key]!.filterable))
+      .filter((key) => {
+        const f = resource.fields[key];
+        return !f || !isHiddenOrPrivateField(f, key, excluded);
+      })
+  );
   const clauses: string[] = [];
 
   const since = filters.get("since");
@@ -141,6 +233,7 @@ function buildWhereClause(client: DbClient, resource: DefineResourceResult, filt
 
     const col   = quoteIdentifier(client, fieldName);
     const field = resource.fields[fieldName];
+    if (field && isHiddenOrPrivateField(field, fieldName, excluded)) continue;
 
     switch (operator) {
       case "gt":      clauses.push(`${col} > ${escapeValue(client, value, field)}`); break;
@@ -173,7 +266,10 @@ function buildWhereClause(client: DbClient, resource: DefineResourceResult, filt
   }
 
   if (searchTerm) {
-    const searchable = Object.keys(resource.fields).filter((k) => resource.fields[k]!.searchable);
+    const searchable = Object.keys(resource.fields).filter((k) => {
+      const f = resource.fields[k]!;
+      return f.searchable && !isHiddenOrPrivateField(f, k, excluded);
+    });
     if (searchable.length > 0) {
       const like = searchable
         .map((k) => `${quoteIdentifier(client, k)} LIKE ${escapeValue(client, `%${searchTerm}%`)}`)
@@ -193,7 +289,14 @@ function buildSortClause(client: DbClient, resource: DefineResourceResult, sort?
   const descending = sort.startsWith("-");
   const rawField = descending ? sort.slice(1) : sort;
   const field = rawField === "createdAt" ? "created_at" : rawField === "updatedAt" ? "updated_at" : rawField;
-  const sortable = new Set(resource.query?.sortable ?? Object.keys(resource.fields).filter((key) => resource.fields[key]!.sortable));
+  const excluded = new Set(resource.excludeFields ?? []);
+  const sortable = new Set(
+    (resource.query?.sortable ?? Object.keys(resource.fields).filter((key) => resource.fields[key]!.sortable))
+      .filter((key) => {
+        const f = resource.fields[key];
+        return !f || !isHiddenOrPrivateField(f, key, excluded);
+      })
+  );
 
   if (field !== "id" && field !== "created_at" && field !== "updated_at" && !sortable.has(field) && !sortable.has(rawField)) {
     return "ORDER BY updated_at DESC";
@@ -210,13 +313,17 @@ function buildTransactionPayload(resource: DefineResourceResult, action: Transac
   };
 }
 
-function buildSelectClause(client: DbClient, resource: DefineResourceResult): string {
+function buildSelectClause(client: DbClient, resource: DefineResourceResult, includeInternal = false): string {
   const excluded = new Set(resource.excludeFields ?? []);
   const fields = [
     "id",
     "created_at",
     "updated_at",
-    ...Object.keys(resource.fields).filter((f) => !resource.fields[f]?.hidden && !excluded.has(f))
+    ...Object.keys(resource.fields).filter((f) => {
+      if (includeInternal) return true;
+      const def = resource.fields[f];
+      return def ? !isHiddenOrPrivateField(def, f, excluded) : !excluded.has(f);
+    })
   ];
   return fields.map(f => quoteIdentifier(client, f)).join(", ");
 }
@@ -308,11 +415,15 @@ function computeAuditChainHash(params: {
 export class AstrakeDatabase {
   readonly sql: SQL;
   tenantId?: string;
+  private _tx?: AstrakeSqlTransaction;
+  private sequencesEnsured = false;
+  private static sqliteAuditQueues = new Map<string, Promise<void>>();
 
   constructor(
     public readonly config: AstrakeDatabaseConfig,
     private readonly events: TypedEventEmitter<AstrakeEventMap>,
-    public readonly multiTenancy?: { enabled: boolean; tenantIdField: string }
+    public readonly multiTenancy?: { enabled: boolean; tenantIdField: string },
+    private readonly encryptionKey?: string
   ) {
     if (config.client === "postgresql") {
       const pgSchema = config.schema && config.schema !== "public" ? config.schema : undefined;
@@ -391,6 +502,73 @@ export class AstrakeDatabase {
     return clone;
   }
 
+  private withSql(tx: AstrakeSqlTransaction): AstrakeDatabase {
+    const clone = Object.create(this) as AstrakeDatabase;
+    Object.defineProperty(clone, "sql", { value: tx, writable: false, configurable: true });
+    clone._tx = tx;
+    return clone;
+  }
+
+  async withTransaction<T>(fn: (txDb: AstrakeDatabase, tx: AstrakeSqlTransaction) => Promise<T>): Promise<T> {
+    if (this._tx) {
+      return fn(this, this._tx);
+    }
+    return this.sql.begin(async (tx) => fn(this.withSql(tx), tx));
+  }
+
+  async beginTransaction<T>(fn: (txDb: AstrakeDatabase, tx: AstrakeSqlTransaction) => Promise<T>): Promise<T> {
+    return this.withTransaction(fn);
+  }
+
+  private async execInTx<T>(fn: (sql: SQL) => Promise<T>): Promise<T> {
+    if (this._tx) {
+      return fn(this._tx);
+    }
+    return this.sql.begin(async (tx) => fn(tx));
+  }
+
+  encryptField(plaintext: string): string {
+    if (!this.encryptionKey) {
+      throw new Error("Cannot encrypt field: config.encryption.key is not configured.");
+    }
+    const keyBuf = validateEncryptionKey(this.encryptionKey);
+    const iv = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", keyBuf, iv);
+    const encrypted = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    return `enc:v1:${iv.toString("base64")}:${tag.toString("base64")}:${encrypted.toString("base64")}`;
+  }
+
+  decryptField(ciphertext: string): string {
+    if (!this.encryptionKey) {
+      throw new Error("Cannot decrypt field: config.encryption.key is not configured.");
+    }
+    const parts = ciphertext.split(":");
+    if (parts.length !== 5 || parts[0] !== "enc" || parts[1] !== "v1") {
+      throw new Error("Invalid encrypted field format.");
+    }
+    const keyBuf = validateEncryptionKey(this.encryptionKey);
+    const iv = Buffer.from(parts[2]!, "base64");
+    const tag = Buffer.from(parts[3]!, "base64");
+    const data = Buffer.from(parts[4]!, "base64");
+    const decipher = createDecipheriv("aes-256-gcm", keyBuf, iv);
+    decipher.setAuthTag(tag);
+    const decrypted = Buffer.concat([decipher.update(data), decipher.final()]);
+    return decrypted.toString("utf8");
+  }
+
+  private encryptResourceInput(resource: DefineResourceResult, input: Record<string, unknown>): Record<string, unknown> {
+    let out: Record<string, unknown> | undefined;
+    for (const [key, value] of Object.entries(input)) {
+      const field = resource.fields[key];
+      if (!field?.encrypted || value === null || value === undefined) continue;
+      if (typeof value === "string" && value.startsWith("enc:v1:")) continue;
+      if (!out) out = { ...input };
+      out[key] = this.encryptField(typeof value === "string" ? value : JSON.stringify(value));
+    }
+    return out ?? input;
+  }
+
   get tsql() {
     return (strings: TemplateStringsArray, ...values: any[]) => {
       if (!this.multiTenancy?.enabled || !this.tenantId) {
@@ -437,7 +615,7 @@ export class AstrakeDatabase {
 
     const fieldLines = Object.entries(resource.fields).map(([name, field]) => {
       const suffix = field.required ? " NOT NULL" : "";
-      return `${quoteIdentifier(this.config.client, name)} ${sqlTextType(this.config.client, field)}${suffix}`;
+      return `${quoteIdentifier(this.config.client, name)} ${sqlTextType(this.config.client, field, name)}${suffix}`;
     });
 
     let ddl: string;
@@ -520,7 +698,11 @@ export class AstrakeDatabase {
     };
   }
 
-  async get(resource: DefineResourceResult, id: string): Promise<Record<string, unknown> | null> {
+  async get(
+    resource: DefineResourceResult,
+    id: string,
+    options?: { forUpdate?: boolean; includeInternal?: boolean }
+  ): Promise<Record<string, unknown> | null> {
     let schemaPrefix = "";
     if (this.config.client === "postgresql" && this.config.schema && this.config.schema !== "public") {
       schemaPrefix = `"${this.config.schema}".`;
@@ -529,10 +711,14 @@ export class AstrakeDatabase {
     const tenantClause = (this.multiTenancy?.enabled && this.tenantId)
       ? ` AND ${quoteIdentifier(this.config.client, this.multiTenancy.tenantIdField ?? "tenant_id")} = ${escapeValue(this.config.client, this.tenantId)}`
       : "";
-    const select = buildSelectClause(this.config.client, resource);
-    const query = `SELECT ${select} FROM ${table} WHERE id = ${escapeValue(this.config.client, id)}${tenantClause} LIMIT 1`;
+    const select = buildSelectClause(this.config.client, resource, options?.includeInternal);
+    const forUpdateClause =
+      options?.forUpdate && this._tx && (this.config.client === "postgresql" || this.config.client === "mysql")
+        ? " FOR UPDATE"
+        : "";
+    const query = `SELECT ${select} FROM ${table} WHERE id = ${escapeValue(this.config.client, id)}${tenantClause} LIMIT 1${forUpdateClause}`;
     const rows = await this.sql.unsafe<Record<string, unknown>[]>(query);
-    return rows[0] ? normalizeRecord(rows[0], resource) : null;
+    return rows[0] ? normalizeRecord(rows[0], resource, { includeInternal: options?.includeInternal }) : null;
   }
 
   async create(
@@ -549,12 +735,13 @@ export class AstrakeDatabase {
     if (this.multiTenancy?.enabled && this.tenantId) {
       input = { ...input, [this.multiTenancy.tenantIdField ?? "tenant_id"]: this.tenantId };
     }
+    const preparedInput = this.encryptResourceInput(resource, input);
 
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
     const record = {
       id,
-      ...input,
+      ...preparedInput,
       created_at: now,
       updated_at: now
     };
@@ -563,17 +750,17 @@ export class AstrakeDatabase {
       .map(([key, value]) => escapeValue(this.config.client, value, key in resource.fields ? resource.fields[key] : undefined))
       .join(", ");
     const query = `INSERT INTO ${table} (${columns}) VALUES (${values})`;
-    const tx = buildTransactionPayload(resource, "create", query);
-    this.events.emit("db:transaction:before", tx);
+    const txPayload = buildTransactionPayload(resource, "create", query);
+    this.events.emit("db:transaction:before", txPayload);
 
     try {
-      await this.sql.begin(async (sql) => {
+      await this.execInTx(async (sql) => {
         await sql.unsafe(query);
       });
-      this.events.emit("db:transaction:after", tx);
+      this.events.emit("db:transaction:after", txPayload);
       return normalizeRecord(record, resource);
     } catch (error) {
-      this.events.emit("db:transaction:rollback", { ...tx, error: String(error) });
+      this.events.emit("db:transaction:rollback", { ...txPayload, error: String(error) });
       const errStr = String(error);
       if (errStr.includes("UNIQUE constraint failed") || errStr.includes("duplicate key value violates unique constraint") || errStr.includes("Duplicate entry")) {
         throw new AstrakeDuplicateError("Duplicate value for unique field.");
@@ -598,8 +785,9 @@ export class AstrakeDatabase {
       schemaPrefix = `"${this.config.schema}".`;
     }
     const table = schemaPrefix + quoteIdentifier(this.config.client, resource.table ?? resource.resource);
+    const preparedInput = this.encryptResourceInput(resource, input);
     const updatedAt = new Date().toISOString();
-    const assignments = Object.entries(input)
+    const assignments = Object.entries(preparedInput)
       .map(([key, value]) => `${quoteIdentifier(this.config.client, key)} = ${escapeValue(this.config.client, value, resource.fields[key])}`)
       .concat(`${quoteIdentifier(this.config.client, "updated_at")} = ${escapeValue(this.config.client, updatedAt)}`)
       .join(", ");
@@ -609,21 +797,25 @@ export class AstrakeDatabase {
       : "";
 
     const query = `UPDATE ${table} SET ${assignments} WHERE id = ${escapeValue(this.config.client, id)}${tenantClause}`;
-    const tx = buildTransactionPayload(resource, "update", query);
-    this.events.emit("db:transaction:before", tx);
+    const txPayload = buildTransactionPayload(resource, "update", query);
+    this.events.emit("db:transaction:before", txPayload);
 
     try {
-      await this.sql.begin(async (sql) => {
+      await this.execInTx(async (sql) => {
         await sql.unsafe(query);
       });
-      this.events.emit("db:transaction:after", tx);
-      return {
-        ...existing,
-        ...input,
-        updatedAt
-      };
+      this.events.emit("db:transaction:after", txPayload);
+      return normalizeRecord(
+        {
+          ...existing,
+          ...preparedInput,
+          created_at: existing.createdAt,
+          updated_at: updatedAt
+        },
+        resource
+      );
     } catch (error) {
-      this.events.emit("db:transaction:rollback", { ...tx, error: String(error) });
+      this.events.emit("db:transaction:rollback", { ...txPayload, error: String(error) });
       const errStr = String(error);
       if (errStr.includes("UNIQUE constraint failed") || errStr.includes("duplicate key value violates unique constraint") || errStr.includes("Duplicate entry")) {
         throw new AstrakeDuplicateError("Duplicate value for unique field.");
@@ -647,17 +839,17 @@ export class AstrakeDatabase {
       ? ` AND ${quoteIdentifier(this.config.client, this.multiTenancy.tenantIdField ?? "tenant_id")} = ${escapeValue(this.config.client, this.tenantId)}`
       : "";
     const query = `DELETE FROM ${table} WHERE id = ${escapeValue(this.config.client, id)}${tenantClause}`;
-    const tx = buildTransactionPayload(resource, "delete", query);
-    this.events.emit("db:transaction:before", tx);
+    const txPayload = buildTransactionPayload(resource, "delete", query);
+    this.events.emit("db:transaction:before", txPayload);
 
     try {
-      await this.sql.begin(async (sql) => {
+      await this.execInTx(async (sql) => {
         await sql.unsafe(query);
       });
-      this.events.emit("db:transaction:after", tx);
+      this.events.emit("db:transaction:after", txPayload);
       return existing;
     } catch (error) {
-      this.events.emit("db:transaction:rollback", { ...tx, error: String(error) });
+      this.events.emit("db:transaction:rollback", { ...txPayload, error: String(error) });
       throw error;
     }
   }
@@ -778,11 +970,80 @@ export class AstrakeDatabase {
     `);
   }
 
+  private static async withSqliteAuditLock<T>(lockKey: string, fn: () => Promise<T>): Promise<T> {
+    const prev = AstrakeDatabase.sqliteAuditQueues.get(lockKey) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const chained = prev.then(() => current);
+    AstrakeDatabase.sqliteAuditQueues.set(lockKey, chained);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (AstrakeDatabase.sqliteAuditQueues.get(lockKey) === chained) {
+        AstrakeDatabase.sqliteAuditQueues.delete(lockKey);
+      }
+    }
+  }
+
+  async installAuditImmutabilityTrigger(): Promise<void> {
+    let schemaPrefix = "";
+    if (this.config.client === "postgresql" && this.config.schema && this.config.schema !== "public") {
+      schemaPrefix = `"${this.config.schema}".`;
+    }
+    if (this.config.client === "postgresql") {
+      const table = `${schemaPrefix}"_audit_logs"`;
+      await this.sql.unsafe(`
+        CREATE OR REPLACE FUNCTION ${schemaPrefix}"astrake_audit_immutable"() RETURNS trigger AS $$
+        BEGIN
+          RAISE EXCEPTION 'Audit logs are immutable and cannot be updated or deleted';
+        END;
+        $$ LANGUAGE plpgsql;
+        DROP TRIGGER IF EXISTS "trg_audit_logs_immutable" ON ${table};
+        CREATE TRIGGER "trg_audit_logs_immutable"
+        BEFORE UPDATE OR DELETE ON ${table}
+        FOR EACH ROW EXECUTE FUNCTION ${schemaPrefix}"astrake_audit_immutable"();
+      `);
+    } else if (this.config.client === "sqlite") {
+      await this.sql.unsafe(`
+        CREATE TRIGGER IF NOT EXISTS \`trg_audit_logs_no_update\`
+        BEFORE UPDATE ON \`_audit_logs\`
+        BEGIN
+          SELECT RAISE(ABORT, 'Audit logs are immutable and cannot be updated');
+        END;
+      `);
+      await this.sql.unsafe(`
+        CREATE TRIGGER IF NOT EXISTS \`trg_audit_logs_no_delete\`
+        BEFORE DELETE ON \`_audit_logs\`
+        BEGIN
+          SELECT RAISE(ABORT, 'Audit logs are immutable and cannot be deleted');
+        END;
+      `);
+    } else if (this.config.client === "mysql") {
+      await this.sql.unsafe(`DROP TRIGGER IF EXISTS \`trg_audit_logs_no_update\``);
+      await this.sql.unsafe(`
+        CREATE TRIGGER \`trg_audit_logs_no_update\`
+        BEFORE UPDATE ON \`_audit_logs\`
+        FOR EACH ROW
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Audit logs are immutable'
+      `);
+      await this.sql.unsafe(`DROP TRIGGER IF EXISTS \`trg_audit_logs_no_delete\``);
+      await this.sql.unsafe(`
+        CREATE TRIGGER \`trg_audit_logs_no_delete\`
+        BEFORE DELETE ON \`_audit_logs\`
+        FOR EACH ROW
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Audit logs are immutable'
+      `);
+    }
+  }
+
   async writeAuditLog(
     entry: Omit<AuditLogRecord, "id">,
     options?: { hashChain?: boolean }
   ): Promise<void> {
-    const id = monotonicUuid();
     const tenantId = entry.tenant_id ?? this.tenantId ?? undefined;
     const normalizedTs = normalizeAuditTimestamp(entry.timestamp);
 
@@ -792,55 +1053,74 @@ export class AstrakeDatabase {
     }
     const table = this.config.client === "postgresql" ? `${schemaPrefix}"_audit_logs"` : "`_audit_logs`";
 
-    let previousHash = entry.previous_hash;
-    let chainedHash = entry.chained_hash;
+    const performInsert = async (execSql: SQL) => {
+      let previousHash = entry.previous_hash;
+      let chainedHash = entry.chained_hash;
 
-    if (options?.hashChain) {
-      const tenantWhere = tenantId
-        ? `${quoteIdentifier(this.config.client, "tenant_id")} = ${escapeValue(this.config.client, tenantId)}`
-        : `${quoteIdentifier(this.config.client, "tenant_id")} IS NULL`;
-      const prevRows = await this.sql.unsafe<{ chained_hash: string }[]>(
-        `SELECT ${quoteIdentifier(this.config.client, "chained_hash")} FROM ${table} WHERE ${quoteIdentifier(this.config.client, "chained_hash")} IS NOT NULL AND ${tenantWhere} ORDER BY ${quoteIdentifier(this.config.client, "id")} DESC LIMIT 1`
-      );
-      previousHash = prevRows[0]?.chained_hash ?? "GENESIS";
-      chainedHash = computeAuditChainHash({
-        previousHash,
-        tenantId: tenantId ?? null,
+      if (options?.hashChain) {
+        if (this.config.client === "postgresql") {
+          const lockId = `astrake_audit_chain:${tenantId ?? "global"}`;
+          await execSql.unsafe(`SELECT pg_advisory_xact_lock(hashtext(${escapeValue("postgresql", lockId)}))`);
+        }
+        const tenantWhere = tenantId
+          ? `${quoteIdentifier(this.config.client, "tenant_id")} = ${escapeValue(this.config.client, tenantId)}`
+          : `${quoteIdentifier(this.config.client, "tenant_id")} IS NULL`;
+        const prevRows = await execSql.unsafe<{ chained_hash: string }[]>(
+          `SELECT ${quoteIdentifier(this.config.client, "chained_hash")} FROM ${table} WHERE ${quoteIdentifier(this.config.client, "chained_hash")} IS NOT NULL AND ${tenantWhere} ORDER BY ${quoteIdentifier(this.config.client, "id")} DESC LIMIT 1`
+        );
+        previousHash = prevRows[0]?.chained_hash ?? "GENESIS";
+        chainedHash = computeAuditChainHash({
+          previousHash,
+          tenantId: tenantId ?? null,
+          resource: entry.resource,
+          action: entry.action,
+          recordId: entry.record_id,
+          actorSubject: entry.actor_subject,
+          oldValue: entry.old_value,
+          newValue: entry.new_value,
+          timestamp: normalizedTs
+        });
+      }
+
+      const id = monotonicUuid();
+      const row: Record<string, unknown> = {
+        id,
         resource: entry.resource,
         action: entry.action,
-        recordId: entry.record_id,
-        actorSubject: entry.actor_subject,
-        oldValue: entry.old_value,
-        newValue: entry.new_value,
-        timestamp: normalizedTs
-      });
-    }
+        record_id: entry.record_id,
+        actor_subject: entry.actor_subject,
+        actor_strategy: entry.actor_strategy,
+        old_value: entry.old_value,
+        new_value: entry.new_value,
+        request_id: entry.request_id,
+        request_path: entry.request_path,
+        timestamp: normalizedTs,
+        ...(tenantId !== undefined ? { tenant_id: tenantId } : {}),
+        ...(previousHash !== undefined ? { previous_hash: previousHash } : {}),
+        ...(chainedHash !== undefined ? { chained_hash: chainedHash } : {})
+      };
 
-    const row: Record<string, unknown> = {
-      id,
-      resource: entry.resource,
-      action: entry.action,
-      record_id: entry.record_id,
-      actor_subject: entry.actor_subject,
-      actor_strategy: entry.actor_strategy,
-      old_value: entry.old_value,
-      new_value: entry.new_value,
-      request_id: entry.request_id,
-      request_path: entry.request_path,
-      timestamp: normalizedTs,
-      ...(tenantId !== undefined ? { tenant_id: tenantId } : {}),
-      ...(previousHash !== undefined ? { previous_hash: previousHash } : {}),
-      ...(chainedHash !== undefined ? { chained_hash: chainedHash } : {})
+      const columns = Object.keys(row).map(k => quoteIdentifier(this.config.client, k)).join(", ");
+      const values = Object.values(row)
+        .map((v) => escapeValue(this.config.client, v))
+        .join(", ");
+
+      await execSql.unsafe(`INSERT INTO ${table} (${columns}) VALUES (${values})`);
     };
 
-    const columns = Object.keys(row).map(k => quoteIdentifier(this.config.client, k)).join(", ");
-    const values = Object.values(row)
-      .map((v) => escapeValue(this.config.client, v))
-      .join(", ");
+    if (options?.hashChain) {
+      if (this.config.client === "sqlite") {
+        const lockKey = `${this.config.url}:${tenantId ?? "global"}`;
+        await AstrakeDatabase.withSqliteAuditLock(lockKey, async () => {
+          await this.execInTx(performInsert);
+        });
+      } else {
+        await this.execInTx(performInsert);
+      }
+      return;
+    }
 
-    await this.sql.unsafe(
-      `INSERT INTO ${table} (${columns}) VALUES (${values})`
-    );
+    await performInsert(this._tx ?? this.sql);
   }
 
   /**
@@ -1021,11 +1301,12 @@ export class AstrakeDatabase {
     }
     const table = schemaPrefix + quoteIdentifier(this.config.client, resource.table ?? resource.resource);
     const now = new Date().toISOString();
-    const transactional = resource.bulk?.transactional !== false;
+    const transactional = typeof resource.bulk === "object" ? resource.bulk.transactional !== false : true;
 
     const prepared: { record: Record<string, unknown>; query: string }[] = inputs.map((input) => {
+      const preparedInput = this.encryptResourceInput(resource, input);
       const id = crypto.randomUUID();
-      const record = { id, ...input, created_at: now, updated_at: now };
+      const record = { id, ...preparedInput, created_at: now, updated_at: now };
       const columns = Object.keys(record).map(k => quoteIdentifier(this.config.client, k)).join(", ");
       const values = Object.entries(record)
         .map(([key, value]) => escapeValue(this.config.client, value, key in resource.fields ? resource.fields[key] : undefined))
@@ -1082,15 +1363,16 @@ export class AstrakeDatabase {
       schemaPrefix = `"${this.config.schema}".`;
     }
     const table = schemaPrefix + quoteIdentifier(this.config.client, resource.table ?? resource.resource);
-    const transactional = resource.bulk?.transactional !== false;
+    const transactional = typeof resource.bulk === "object" ? resource.bulk.transactional !== false : true;
     const tenantClause = (this.multiTenancy?.enabled && this.tenantId)
       ? ` AND ${quoteIdentifier(this.config.client, this.multiTenancy.tenantIdField ?? "tenant_id")} = ${escapeValue(this.config.client, this.tenantId)}`
       : "";
 
     const prepared: { id: string; query: string }[] = inputs.map((input) => {
       const id = String(input.id);
+      const preparedInput = this.encryptResourceInput(resource, input);
       const updatedAt = new Date().toISOString();
-      const assignments = Object.entries(input)
+      const assignments = Object.entries(preparedInput)
         .filter(([key]) => key !== "id" && key !== "created_at" && key !== "updated_at")
         .map(([key, value]) => `${quoteIdentifier(this.config.client, key)} = ${escapeValue(this.config.client, value, resource.fields[key])}`)
         .concat(`${quoteIdentifier(this.config.client, "updated_at")} = ${escapeValue(this.config.client, updatedAt)}`)
@@ -1149,7 +1431,7 @@ export class AstrakeDatabase {
       schemaPrefix = `"${this.config.schema}".`;
     }
     const table = schemaPrefix + quoteIdentifier(this.config.client, resource.table ?? resource.resource);
-    const transactional = resource.bulk?.transactional !== false;
+    const transactional = typeof resource.bulk === "object" ? resource.bulk.transactional !== false : true;
     const tenantClause = (this.multiTenancy?.enabled && this.tenantId)
       ? ` AND ${quoteIdentifier(this.config.client, this.multiTenancy.tenantIdField ?? "tenant_id")} = ${escapeValue(this.config.client, this.tenantId)}`
       : "";
@@ -1246,5 +1528,219 @@ export class AstrakeDatabase {
     await this.sql.unsafe(
       `INSERT INTO ${table} (${cols}) VALUES (${escapeValue(this.config.client, name)}, ${escapeValue(this.config.client, checksum)}, ${escapeValue(this.config.client, applied_at)})`
     );
+  }
+
+  async ensureSequencesTable(): Promise<void> {
+    let schemaPrefix = "";
+    if (this.config.client === "postgresql" && this.config.schema && this.config.schema !== "public") {
+      schemaPrefix = `"${this.config.schema}".`;
+    }
+    const table = this.config.client === "postgresql" ? `${schemaPrefix}"_astrake_sequences"` : "`_astrake_sequences`";
+    if (this.config.client === "postgresql") {
+      await this.sql.unsafe(`
+        CREATE TABLE IF NOT EXISTS ${table} (
+          "scope_key" TEXT NOT NULL,
+          "fy" TEXT NOT NULL,
+          "series" TEXT NOT NULL,
+          "last_val" BIGINT NOT NULL DEFAULT 0,
+          PRIMARY KEY ("scope_key", "fy", "series")
+        )
+      `);
+    } else if (this.config.client === "mysql") {
+      await this.sql.unsafe(`
+        CREATE TABLE IF NOT EXISTS ${table} (
+          \`scope_key\` VARCHAR(191) NOT NULL,
+          \`fy\` VARCHAR(64) NOT NULL,
+          \`series\` VARCHAR(128) NOT NULL,
+          \`last_val\` BIGINT NOT NULL DEFAULT 0,
+          PRIMARY KEY (\`scope_key\`, \`fy\`, \`series\`)
+        )
+      `);
+    } else {
+      await this.sql.unsafe(`
+        CREATE TABLE IF NOT EXISTS ${table} (
+          \`scope_key\` TEXT NOT NULL,
+          \`fy\` TEXT NOT NULL,
+          \`series\` TEXT NOT NULL,
+          \`last_val\` INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY (\`scope_key\`, \`fy\`, \`series\`)
+        )
+      `);
+    }
+    this.sequencesEnsured = true;
+  }
+
+  async nextSequence(
+    scopeKey: string,
+    fy: string,
+    series: string,
+    tx?: AstrakeSqlTransaction
+  ): Promise<number> {
+    if (!this.sequencesEnsured && !tx && !this._tx) {
+      await this.ensureSequencesTable();
+    }
+    const execSql = tx ?? this._tx ?? this.sql;
+    let schemaPrefix = "";
+    if (this.config.client === "postgresql" && this.config.schema && this.config.schema !== "public") {
+      schemaPrefix = `"${this.config.schema}".`;
+    }
+    const s = escapeValue(this.config.client, scopeKey);
+    const f = escapeValue(this.config.client, fy);
+    const sr = escapeValue(this.config.client, series);
+
+    if (this.config.client === "postgresql") {
+      const table = `${schemaPrefix}"_astrake_sequences"`;
+      const rows = await execSql.unsafe<{ last_val: number | string }[]>(`
+        INSERT INTO ${table} ("scope_key", "fy", "series", "last_val")
+        VALUES (${s}, ${f}, ${sr}, 1)
+        ON CONFLICT ("scope_key", "fy", "series") DO UPDATE SET
+          "last_val" = ${table}."last_val" + 1
+        RETURNING "last_val"
+      `);
+      return Number(rows[0]?.last_val ?? 1);
+    }
+
+    if (this.config.client === "mysql") {
+      const runMysql = async (qSql: SQL) => {
+        await qSql.unsafe(`
+          INSERT INTO \`_astrake_sequences\` (\`scope_key\`, \`fy\`, \`series\`, \`last_val\`)
+          VALUES (${s}, ${f}, ${sr}, 1)
+          ON DUPLICATE KEY UPDATE \`last_val\` = LAST_INSERT_ID(\`last_val\` + 1)
+        `);
+        const rows = await qSql.unsafe<{ last_val: number | string }[]>(`SELECT LAST_INSERT_ID() AS last_val`);
+        return Number(rows[0]?.last_val ?? 1);
+      };
+      return tx || this._tx ? runMysql(execSql) : this.sql.begin(runMysql);
+    }
+
+    const rows = await execSql.unsafe<{ last_val: number | string }[]>(`
+      INSERT INTO \`_astrake_sequences\` (\`scope_key\`, \`fy\`, \`series\`, \`last_val\`)
+      VALUES (${s}, ${f}, ${sr}, 1)
+      ON CONFLICT (\`scope_key\`, \`fy\`, \`series\`) DO UPDATE SET
+        \`last_val\` = \`last_val\` + 1
+      RETURNING \`last_val\`
+    `);
+    return Number(rows[0]?.last_val ?? 1);
+  }
+
+  async diffResources(resources: DefineResourceResult[]): Promise<SchemaDiffReport> {
+    const entries: SchemaDiffEntry[] = [];
+    let hasDrift = false;
+
+    for (const resource of resources) {
+      const tableName = resource.table ?? resource.resource;
+      const expectedCols = new Map<string, string>();
+      expectedCols.set("id", "TEXT");
+      expectedCols.set("created_at", this.config.client === "postgresql" ? "TIMESTAMPTZ" : "TEXT");
+      expectedCols.set("updated_at", this.config.client === "postgresql" ? "TIMESTAMPTZ" : "TEXT");
+      for (const [name, field] of Object.entries(resource.fields)) {
+        expectedCols.set(name, sqlTextType(this.config.client, field, name).toUpperCase());
+      }
+
+      const actualCols = new Map<string, string>();
+      if (this.config.client === "postgresql") {
+        const schemaName = this.config.schema ?? "public";
+        const rows = await this.sql.unsafe<{
+          column_name: string;
+          data_type: string;
+          numeric_precision: number | null;
+          numeric_scale: number | null;
+        }[]>(
+          `SELECT column_name, data_type, numeric_precision, numeric_scale
+           FROM information_schema.columns
+           WHERE table_schema = ${escapeValue("postgresql", schemaName)}
+             AND table_name = ${escapeValue("postgresql", tableName)}`
+        );
+        for (const r of rows) {
+          let dt = r.data_type.toUpperCase();
+          if (dt === "TIMESTAMP WITH TIME ZONE") dt = "TIMESTAMPTZ";
+          if (dt === "NUMERIC" && r.numeric_precision !== null) {
+            dt = r.numeric_scale !== null
+              ? `NUMERIC(${r.numeric_precision},${r.numeric_scale})`
+              : `NUMERIC(${r.numeric_precision})`;
+          }
+          actualCols.set(r.column_name, dt);
+        }
+      } else if (this.config.client === "mysql") {
+        const rows = await this.sql.unsafe<{
+          COLUMN_NAME: string;
+          DATA_TYPE: string;
+          NUMERIC_PRECISION: number | null;
+          NUMERIC_SCALE: number | null;
+        }[]>(
+          `SELECT COLUMN_NAME, DATA_TYPE, NUMERIC_PRECISION, NUMERIC_SCALE
+           FROM information_schema.columns
+           WHERE table_schema = DATABASE()
+             AND table_name = ${escapeValue("mysql", tableName)}`
+        );
+        for (const r of rows) {
+          let dt = r.DATA_TYPE.toUpperCase();
+          if (dt === "DECIMAL" && r.NUMERIC_PRECISION !== null) {
+            dt = `DECIMAL(${r.NUMERIC_PRECISION},${r.NUMERIC_SCALE ?? 0})`;
+          }
+          actualCols.set(r.COLUMN_NAME, dt);
+        }
+      } else {
+        const rows = await this.sql.unsafe<{ name: string; type: string }[]>(
+          `PRAGMA table_info(${quoteIdentifier("sqlite", tableName)})`
+        );
+        for (const r of rows) {
+          actualCols.set(r.name, (r.type || "TEXT").toUpperCase());
+        }
+      }
+
+      if (actualCols.size === 0) {
+        hasDrift = true;
+        entries.push({
+          resource: resource.resource,
+          table: tableName,
+          missingTable: true,
+          missingColumns: [...expectedCols.keys()],
+          extraColumns: [],
+          typeMismatches: []
+        });
+        continue;
+      }
+
+      const missingColumns: string[] = [];
+      const extraColumns: string[] = [];
+      const typeMismatches: Array<{ column: string; expected: string; actual: string }> = [];
+
+      for (const [col, expectedType] of expectedCols.entries()) {
+        const actualType = actualCols.get(col);
+        if (!actualType) {
+          missingColumns.push(col);
+        } else if (col !== "id" && col !== "created_at" && col !== "updated_at") {
+          const normExpected = expectedType.replace(/\s+/g, "");
+          const normActual = actualType.replace(/\s+/g, "");
+          const compatible =
+            normExpected === normActual ||
+            (this.config.client === "mysql" && normExpected === "BOOLEAN" && normActual === "TINYINT") ||
+            (this.config.client === "mysql" && normExpected === "VARCHAR(255)" && normActual === "VARCHAR");
+          if (!compatible) {
+            typeMismatches.push({ column: col, expected: expectedType, actual: actualType });
+          }
+        }
+      }
+
+      for (const col of actualCols.keys()) {
+        if (!expectedCols.has(col)) {
+          extraColumns.push(col);
+        }
+      }
+
+      if (missingColumns.length > 0 || extraColumns.length > 0 || typeMismatches.length > 0) {
+        hasDrift = true;
+      }
+      entries.push({
+        resource: resource.resource,
+        table: tableName,
+        missingColumns,
+        extraColumns,
+        typeMismatches
+      });
+    }
+
+    return { hasDrift, entries };
   }
 }

@@ -14,7 +14,7 @@ function createJwt(payload: Record<string, unknown>, secret: string): string {
   return `${data}.${signature}`;
 }
 
-async function createJwtApp() {
+async function createJwtApp(allowNoExpiry?: boolean) {
   const root = await mkdtemp(path.join(os.tmpdir(), "astrake-jwt-exp-"));
   const routesDir = path.join(root, "routes");
   await mkdir(routesDir, { recursive: true });
@@ -32,7 +32,7 @@ async function createJwtApp() {
     name: "fixture",
     mode: "production",
     api: { base: "/api", version: "v1" },
-    auth: { mode: "jwt", secret },
+    auth: { mode: "jwt", secret, ...(allowNoExpiry ? { allowNoExpiry: true } : {}) },
     database: { client: "sqlite", url: "sqlite://:memory:" },
     routes: { dir: routesDir }
   });
@@ -67,8 +67,22 @@ describe("JWT expiry validation", () => {
     await server.close();
   });
 
-  test("JWT with no exp field still works (backward compat)", async () => {
+  test("JWT with no exp field is rejected by default (401)", async () => {
     const { server, secret } = await createJwtApp();
+    const token = createJwt({ sub: "user1" }, secret);
+
+    const res = await server.app.request("/api/v1/post", {
+      headers: { authorization: `Bearer ${token}` }
+    });
+    expect(res.status).toBe(401);
+    const body = await res.json() as any;
+    expect(body.error).toContain("exp");
+
+    await server.close();
+  });
+
+  test("JWT with no exp field works when allowNoExpiry: true is explicitly set", async () => {
+    const { server, secret } = await createJwtApp(true);
     const token = createJwt({ sub: "user1" }, secret);
 
     const res = await server.app.request("/api/v1/post", {

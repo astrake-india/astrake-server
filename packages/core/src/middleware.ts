@@ -207,6 +207,11 @@ export interface IdempotencyStore {
 
 export class MemoryIdempotencyStore implements IdempotencyStore {
   private records = new Map<string, IdempotencyRecord>();
+  private readonly maxEntries: number;
+
+  constructor(opts?: { maxEntries?: number }) {
+    this.maxEntries = opts?.maxEntries ?? 10_000;
+  }
 
   async get(key: string): Promise<IdempotencyRecord | null> {
     const now = Date.now();
@@ -224,6 +229,13 @@ export class MemoryIdempotencyStore implements IdempotencyStore {
     if (this.records.size > 2000) {
       for (const [k, v] of this.records.entries()) {
         if (now > v.expiresAt) this.records.delete(k);
+      }
+    }
+    if (!this.records.has(record.key) && this.records.size >= this.maxEntries) {
+      while (this.records.size >= this.maxEntries) {
+        const oldestKey = this.records.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.records.delete(oldestKey);
       }
     }
     this.records.set(record.key, record);
@@ -259,8 +271,9 @@ async function ensureIdempotencyTable(db: AstrakeDatabase): Promise<string> {
   return table;
 }
 
-function escapeSqlStr(val: string): string {
-  return `'${val.replace(/'/g, "''")}'`;
+function escapeSqlStr(val: string, client?: AstrakeDatabase["config"]["client"]): string {
+  const escaped = client === "mysql" ? val.replace(/\\/g, "\\\\").replace(/'/g, "''") : val.replace(/'/g, "''");
+  return `'${escaped}'`;
 }
 
 export interface IdempotencyOptions {
@@ -295,6 +308,7 @@ export function idempotency(options: IdempotencyOptions = {}): MiddlewareHandler
         const table = await ensureIdempotencyTable(db);
         const q = (col: string) => (db.config.client === "postgresql" ? `"${col}"` : `\`${col}\``);
         const now = Date.now();
+        const client = db.config.client;
         const rows = await db.sql.unsafe<Array<{
           idempotency_key: string;
           payload_hash: string;
@@ -303,12 +317,12 @@ export function idempotency(options: IdempotencyOptions = {}): MiddlewareHandler
           created_at: number | string;
           expires_at: number | string;
         }>>(
-          `SELECT * FROM ${table} WHERE ${q("idempotency_key")} = ${escapeSqlStr(key)} LIMIT 1`
+          `SELECT * FROM ${table} WHERE ${q("idempotency_key")} = ${escapeSqlStr(key, client)} LIMIT 1`
         );
         const row = rows[0];
         if (!row) return null;
         if (now > Number(row.expires_at)) {
-          await db.sql.unsafe(`DELETE FROM ${table} WHERE ${q("idempotency_key")} = ${escapeSqlStr(key)}`);
+          await db.sql.unsafe(`DELETE FROM ${table} WHERE ${q("idempotency_key")} = ${escapeSqlStr(key, client)}`);
           return null;
         }
         return {
@@ -333,11 +347,12 @@ export function idempotency(options: IdempotencyOptions = {}): MiddlewareHandler
       const db = c.get("db") as AstrakeDatabase | undefined;
       if (db) {
         const table = await ensureIdempotencyTable(db);
-        const q = (col: string) => (db.config.client === "postgresql" ? `"${col}"` : `\`${col}\``);
-        await db.sql.unsafe(`DELETE FROM ${table} WHERE ${q("idempotency_key")} = ${escapeSqlStr(record.key)}`);
+        const client = db.config.client;
+        const q = (col: string) => (client === "postgresql" ? `"${col}"` : `\`${col}\``);
+        await db.sql.unsafe(`DELETE FROM ${table} WHERE ${q("idempotency_key")} = ${escapeSqlStr(record.key, client)}`);
         await db.sql.unsafe(`
           INSERT INTO ${table} (${q("idempotency_key")}, ${q("payload_hash")}, ${q("status")}, ${q("response_body")}, ${q("created_at")}, ${q("expires_at")})
-          VALUES (${escapeSqlStr(record.key)}, ${escapeSqlStr(record.payloadHash)}, ${Number(record.status)}, ${escapeSqlStr(record.responseBody)}, ${Number(record.createdAt)}, ${Number(record.expiresAt)})
+          VALUES (${escapeSqlStr(record.key, client)}, ${escapeSqlStr(record.payloadHash, client)}, ${Number(record.status)}, ${escapeSqlStr(record.responseBody, client)}, ${Number(record.createdAt)}, ${Number(record.expiresAt)})
         `);
         return;
       }

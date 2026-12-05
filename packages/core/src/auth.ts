@@ -81,13 +81,20 @@ export async function rotateAstrakeTokens(
   options: RotateTokensOptions
 ): Promise<{ accessToken: string; refreshToken: string; claims: Record<string, unknown> }> {
   const verifySecret = options.refreshSecret ?? options.secret;
-  const claims = await verifyJwtToken(refreshToken, verifySecret, options.clockSkewSeconds ?? 0);
+  const claims = await verifyJwtToken(refreshToken, verifySecret, {
+    clockSkewSeconds: options.clockSkewSeconds ?? 0,
+    issuer: options.issuer,
+    audience: options.audience
+  });
 
-  if (options.issuer && claims.iss !== options.issuer) {
-    throw new Error("Unexpected JWT issuer.");
+  if (claims.token_use === "access" || claims.type === "access") {
+    throw new Error("Access token cannot be used as a refresh token.");
   }
-  if (options.audience && claims.aud !== options.audience) {
-    throw new Error("Unexpected JWT audience.");
+  if (claims.token_use !== undefined && claims.token_use !== "refresh") {
+    throw new Error("Token is not a refresh token.");
+  }
+  if (claims.type !== undefined && claims.type !== "refresh") {
+    throw new Error("Token is not a refresh token.");
   }
 
   const baseClaims: Record<string, unknown> = { ...claims };
@@ -124,15 +131,34 @@ export async function rotateAstrakeTokens(
   };
 }
 
+export interface VerifyJwtOptions {
+  clockSkewSeconds?: number;
+  issuer?: string;
+  audience?: string;
+  allowNoExpiry?: boolean;
+}
+
 export async function verifyJwtToken(
   token: string,
   secret: string,
-  optionsOrSkew: number | { clockSkewSeconds?: number; issuer?: string; audience?: string } = 0
+  optionsOrSkew: number | VerifyJwtOptions = 0
 ): Promise<Record<string, unknown>> {
   const clockSkewSeconds = typeof optionsOrSkew === "number" ? optionsOrSkew : (optionsOrSkew.clockSkewSeconds ?? 0);
-  const [headerPart, payloadPart, signaturePart] = token.split(".");
-  if (!headerPart || !payloadPart || !signaturePart) {
+  const allowNoExpiry = typeof optionsOrSkew === "object" ? Boolean(optionsOrSkew.allowNoExpiry) : false;
+  const parts = token.split(".");
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
     throw new Error("Malformed JWT token.");
+  }
+  const [headerPart, payloadPart, signaturePart] = parts;
+
+  let header: Record<string, unknown>;
+  try {
+    header = JSON.parse(base64UrlDecode(headerPart)) as Record<string, unknown>;
+  } catch {
+    throw new Error("Malformed JWT header.");
+  }
+  if (!header || typeof header !== "object" || header.alg !== "HS256") {
+    throw new Error("Unsupported JWT algorithm.");
   }
 
   const encoder = new TextEncoder();
@@ -150,10 +176,37 @@ export async function verifyJwtToken(
     throw new Error("Invalid JWT signature.");
   }
 
-  const claims = JSON.parse(base64UrlDecode(payloadPart)) as Record<string, unknown>;
+  let claims: Record<string, unknown>;
+  try {
+    claims = JSON.parse(base64UrlDecode(payloadPart)) as Record<string, unknown>;
+  } catch {
+    throw new Error("Malformed JWT payload.");
+  }
+  if (!claims || typeof claims !== "object" || Array.isArray(claims)) {
+    throw new Error("Malformed JWT payload.");
+  }
 
-  if (typeof claims.exp === "number" && claims.exp < Math.floor(Date.now() / 1000) - clockSkewSeconds) {
-    throw new Error("JWT token has expired.");
+  const now = Math.floor(Date.now() / 1000);
+  if (claims.exp === undefined) {
+    if (!allowNoExpiry) {
+      throw new Error("JWT token is missing required exp claim.");
+    }
+  } else {
+    if (typeof claims.exp !== "number" || !Number.isFinite(claims.exp)) {
+      throw new Error("Invalid JWT exp claim.");
+    }
+    if (claims.exp < now - clockSkewSeconds) {
+      throw new Error("JWT token has expired.");
+    }
+  }
+
+  if (claims.nbf !== undefined) {
+    if (typeof claims.nbf !== "number" || !Number.isFinite(claims.nbf)) {
+      throw new Error("Invalid JWT nbf claim.");
+    }
+    if (claims.nbf > now + clockSkewSeconds) {
+      throw new Error("JWT token is not yet valid.");
+    }
   }
 
   if (typeof optionsOrSkew === "object") {
@@ -171,10 +224,10 @@ export async function verifyJwtToken(
 export async function verifyAstrakeJwt(
   token: string,
   secret: string,
-  clockSkewSeconds = 0
+  optionsOrSkew: number | VerifyJwtOptions = 0
 ): Promise<{ claims: Record<string, unknown> } | null> {
   try {
-    const claims = await verifyJwtToken(token, secret, clockSkewSeconds);
+    const claims = await verifyJwtToken(token, secret, optionsOrSkew);
     return { claims };
   } catch {
     return null;
@@ -182,14 +235,12 @@ export async function verifyAstrakeJwt(
 }
 
 async function verifyJwt(token: string, config: Extract<AstrakeAuthConfig, { mode: "jwt" }>): Promise<AstrakeAuthResult> {
-  const claims = await verifyJwtToken(token, config.secret, config.clockSkewSeconds);
-
-  if (config.issuer && claims.iss !== config.issuer) {
-    throw new Error("Unexpected JWT issuer.");
-  }
-  if (config.audience && claims.aud !== config.audience) {
-    throw new Error("Unexpected JWT audience.");
-  }
+  const claims = await verifyJwtToken(token, config.secret, {
+    clockSkewSeconds: config.clockSkewSeconds,
+    issuer: config.issuer,
+    audience: config.audience,
+    allowNoExpiry: config.allowNoExpiry
+  });
 
   const mapping = config.claimMapping;
   const subjectKey = mapping?.subject ?? "sub";
@@ -266,7 +317,8 @@ export async function resolveAuthFromContext(
     throw new Error("Missing authorization header.");
   }
 
-  const token = headerValue.startsWith("Bearer ") ? headerValue.slice(7) : headerValue;
+  const bearerMatch = headerValue.match(/^Bearer\s+(.+)$/i);
+  const token = bearerMatch ? bearerMatch[1]!.trim() : headerValue.trim();
 
   if (auth.mode === "static") {
     if (!safeEqual(token, auth.token)) {

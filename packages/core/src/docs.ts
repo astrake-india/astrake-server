@@ -29,14 +29,34 @@ export function buildOpenApiDocument(
         }
       })
     };
-    paths[`${basePath}/{id}`] = {
-      get: { summary: `Get ${resource.resource} by id`, tags: [resource.meta?.group ?? resource.resource] },
-      ...(resource.readOnly || resource.immutable ? {} : {
-        put: { summary: `Update ${resource.resource}`, tags: [resource.meta?.group ?? resource.resource] },
-        patch: { summary: `Partial update ${resource.resource}`, tags: [resource.meta?.group ?? resource.resource] },
-        delete: { summary: `Delete ${resource.resource}`, tags: [resource.meta?.group ?? resource.resource] }
-      })
+    const updateMethod = resource.updateMethod ?? "both";
+    const itemOps: Record<string, unknown> = {
+      get: { summary: `Get ${resource.resource} by id`, tags: [resource.meta?.group ?? resource.resource] }
     };
+    if (!resource.readOnly && !resource.immutable) {
+      if (updateMethod === "put" || updateMethod === "both") {
+        itemOps.put = { summary: `Update ${resource.resource}`, tags: [resource.meta?.group ?? resource.resource] };
+      }
+      if (updateMethod === "patch" || updateMethod === "both") {
+        itemOps.patch = { summary: `Partial update ${resource.resource}`, tags: [resource.meta?.group ?? resource.resource] };
+      }
+      itemOps.delete = { summary: `Delete ${resource.resource}`, tags: [resource.meta?.group ?? resource.resource] };
+    }
+    paths[`${basePath}/{id}`] = itemOps;
+
+    const bulkEnabled =
+      !resource.readOnly &&
+      config.bulk.enabled !== false &&
+      resource.bulk !== false &&
+      !(typeof resource.bulk === "object" && resource.bulk.enabled === false);
+    if (bulkEnabled) {
+      paths[`${basePath}/bulk`] = {
+        post: {
+          summary: `Bulk operations for ${resource.resource}`,
+          tags: [resource.meta?.group ?? resource.resource]
+        }
+      };
+    }
     if (config.realtime.enabled) {
       paths[`${basePath}/${config.realtime.sseSuffix}`] = {
         get: { summary: `SSE stream for ${resource.resource}`, tags: ["realtime"] }

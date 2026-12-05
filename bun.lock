@@ -11,23 +11,22 @@
     },
     "apps/starter": {
       "name": "@astrake-server/starter",
-      "version": "0.9.1",
+      "version": "1.0.2",
       "dependencies": {
         "@astrake/server": "workspace:*",
-        "hono": "^4.9.7",
+        "hono": "^4.13.23",
       },
     },
     "packages/core": {
       "name": "@astrake/server",
-      "version": "0.9.1",
+      "version": "1.0.2",
       "bin": {
         "astrake-server": "dist/bin/init.js",
-        "lumora": "dist/bin/init.js",
       },
       "dependencies": {
         "@hono/zod-openapi": "^1.6.3",
-        "hono": "^4.9.7",
-        "nodemailer": "^10.0.9",
+        "hono": "^4.13.23",
+        "nodemailer": "^10.6.3",
         "zod": "^4.6.7",
       },
       "devDependencies": {
@@ -53,9 +52,9 @@
 
     "bun-types": ["bun-types@1.3.14", "", { "dependencies": { "@types/node": "*" } }, "sha512-4N0ig0fEomHt5R0KCFWjovxow98rIoRwKolrYdCcknNwMekCXRnWEUvgu5soYV8QXtVsrUD8B95MBOZGPvr6KQ=="],
 
-    "hono": ["hono@4.12.15", "", {}, "sha512-qM0jDhFEaCBb4TxoW7f53Qrpv9RBiayUHo0S52JudprkhvpjIrGoU1mnnr29Fvd1U335ZFPZQY1wlkqgfGXyLg=="],
+    "hono": ["hono@4.13.23", "", {}, "sha512-OS90dj7dcsftEEWCOef8jRbnHE5lbrOq0hNRqjSyPsOnaGZvvfof1KS05hQNb4kUOCfDq1mG3PmHoX37DMnHQg=="],
 
-    "nodemailer": ["nodemailer@10.0.9", "", {}, "sha512-BF0qcyplCwp+jMk6HCjFykBz/YhhZSsxrARhOldLwFWH+8kGjQsd2WIMIZhqEuyXRoGFi0ONbDeWDMDoL8MhLw=="],
+    "nodemailer": ["nodemailer@10.6.3", "", {}, "sha512-Dv3Q5hYfKOhVzrs6NeJDJm29wurE9pgoVLu7u/o7yvyRQxh1TFTVMPmBtgAZA7SS3SP2nC3RcwMf7vgxlyc21g=="],
 
     "openapi3-ts": ["openapi3-ts@4.6.2", "", { "dependencies": { "yaml": "^2.9.1" } }, "sha512-gyyil3DweqhXiEhTqtAs9wwRLfWHmetwhI4kmM5Rn0d6gtmK863Ki7qqbQnp9+Wwlqoe3B1LFWj7kMp5ctE4rQ=="],
 

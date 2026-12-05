@@ -18,6 +18,7 @@ import { AstrakeMigrationEngine } from "../src/migrations";
 import { AstrakeDatabase } from "../src/db";
 import { loadAstrakeConfig } from "../src/config";
 import { AstrakeEventEmitter } from "../src/events";
+import { loadResources } from "../src/runtime";
 import type { AstrakeEventMap } from "../src/types";
 
 const args = process.argv.slice(2);
@@ -34,6 +35,10 @@ switch (command) {
 
   case "sfe-prep":
     await runSfePrep();
+    break;
+
+  case "schema:diff":
+    await runSchemaDiff();
     break;
 
   default:
@@ -128,6 +133,7 @@ Usage:
   astrake-server migrate --status           Show applied / pending migrations
   astrake-server migrate --dry-run          Print SQL without applying
   astrake-server sfe-prep                   Embed *.sql migrations for SFE binary builds
+  astrake-server schema:diff                Compare defineResource() schemas against live DB columns
 
 Run commands from your project root (where astrake.config.ts lives).
 `);
@@ -165,4 +171,47 @@ export const embeddedFiles: Record<string, string> = ${JSON.stringify(payload, n
   await writeFile(outPath, code, "utf8");
   console.log(`\nGenerated ${outPath} with ${fileNames.length} embedded migration(s).`);
   console.log(`Pass 'embeddedFiles' from this module to 'migrations.embeddedFiles' in your config.`);
+}
+
+async function runSchemaDiff(): Promise<void> {
+  const { db, config } = await connectFromCwd();
+  try {
+    const resources = config.resources
+      ? config.resources
+      : config.routes
+        ? await loadResources(config)
+        : [];
+    const report = await db.diffResources(resources);
+
+    if (!report.hasDrift) {
+      console.log(`Schema conformance OK (${report.entries.length} resource(s) checked, 0 drift).`);
+      return;
+    }
+
+    console.error("Schema drift detected:\n");
+    for (const entry of report.entries) {
+      const hasEntryDrift =
+        entry.missingTable ||
+        entry.missingColumns.length > 0 ||
+        entry.extraColumns.length > 0 ||
+        entry.typeMismatches.length > 0;
+      if (!hasEntryDrift) continue;
+      console.error(`  • ${entry.resource} (table: ${entry.table})`);
+      if (entry.missingTable) {
+        console.error(`      missing table`);
+      }
+      if (entry.missingColumns.length > 0) {
+        console.error(`      missing columns: ${entry.missingColumns.join(", ")}`);
+      }
+      if (entry.extraColumns.length > 0) {
+        console.error(`      extra columns:   ${entry.extraColumns.join(", ")}`);
+      }
+      for (const m of entry.typeMismatches) {
+        console.error(`      type mismatch on "${m.column}": expected ${m.expected}, got ${m.actual}`);
+      }
+    }
+    process.exitCode = 1;
+  } finally {
+    await db.close();
+  }
 }

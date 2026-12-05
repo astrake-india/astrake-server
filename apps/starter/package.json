@@ -1,6 +1,6 @@
 {
   "name": "@astrake-server/starter",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "type": "module",
   "main": "./src/index.ts",
   "scripts": {
@@ -12,7 +12,7 @@
     "typecheck": "tsc -p ./tsconfig.json"
   },
   "dependencies": {
-    "hono": "^4.9.7",
+    "hono": "^4.13.23",
     "@astrake/server": "workspace:*"
   }
 }

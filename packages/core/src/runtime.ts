@@ -7,7 +7,7 @@ import { buildOpenApiDocument, renderDocsUi } from "./docs";
 import { AstrakeEventEmitter } from "./events";
 import { resolveAuthFromContext } from "./auth";
 import { loadAstrakeConfig } from "./config";
-import { AstrakeDatabase } from "./db";
+import { AstrakeDatabase, validateEncryptionKey } from "./db";
 import { AstrakeRealtimeHub } from "./realtime";
 import { normalizeResourcePath } from "./resource";
 import { createEmailService } from "./email";
@@ -15,7 +15,7 @@ import { createAIService } from "./ai";
 import { AstrakeLogger } from "./logger";
 import { handleFileUpload, hasFileFields, serveUploadedFile } from "./upload";
 import { exportToCsv, getCsvFilename } from "./export";
-import { rateLimit, MemoryRateLimitStore, DatabaseRateLimitStore } from "./rate-limit";
+import { rateLimit, MemoryRateLimitStore, DatabaseRateLimitStore, registerRequestIp, type RateLimitStore } from "./rate-limit";
 import { startScheduler } from "./scheduler";
 import { createQueryExecutor } from "./query";
 import { AstrakeMigrationEngine } from "./migrations";
@@ -28,8 +28,11 @@ import type {
   AstrakeConfig,
   AstrakeEventMap,
   AstrakeInstance,
+  AstrakeSqlTransaction,
   RequestAudit,
   ResourceEventPayload,
+  ResourceHookContext,
+  ResourceHookServices,
   ResolvedAstrakeConfig,
   ResourceMethod,
   AstrakeAuthResult,
@@ -65,11 +68,42 @@ function validatePayload(
   for (const [name, field] of Object.entries(resource.fields)) {
     if (field.readOnly) continue;
     if (field.type === "file" || field.type === "file[]") continue;
-    const value = input[name] ?? field.default;
-    if (mode === "create" && field.required && (value === undefined || value === null || value === "")) {
-      throw new Error(`Field "${name}" is required.`);
+
+    const hasKey = Object.prototype.hasOwnProperty.call(input, name);
+
+    if (mode === "update") {
+      if (!hasKey) continue;
+      if (field.createOnly || field.immutable) {
+        throw new AstrakeHttpError(400, "FIELD_IMMUTABLE", `Field "${name}" is immutable after creation.`);
+      }
+      const val = input[name];
+      if (val === undefined) continue;
+      if (field.type === "decimal" && val !== null) {
+        const strVal = typeof val === "number" ? (Number.isFinite(val) ? String(val) : "") : typeof val === "string" ? val.trim() : "";
+        if (!/^-?\d+(\.\d+)?$/.test(strVal)) {
+          throw new AstrakeHttpError(400, "INVALID_DECIMAL", `Field "${name}" must be a valid decimal number.`);
+        }
+        output[name] = strVal;
+        continue;
+      }
+      output[name] = val;
+      continue;
+    }
+
+    const defaultVal = typeof field.default === "function" ? (field.default as () => unknown)() : field.default;
+    const value = input[name] !== undefined ? input[name] : defaultVal;
+    if (field.required && (value === undefined || value === null || value === "")) {
+      throw new AstrakeHttpError(400, "VALIDATION_ERROR", `Field "${name}" is required.`);
     }
     if (value === undefined) {
+      continue;
+    }
+    if (field.type === "decimal" && value !== null) {
+      const strVal = typeof value === "number" ? (Number.isFinite(value) ? String(value) : "") : typeof value === "string" ? value.trim() : "";
+      if (!/^-?\d+(\.\d+)?$/.test(strVal)) {
+        throw new AstrakeHttpError(400, "INVALID_DECIMAL", `Field "${name}" must be a valid decimal number.`);
+      }
+      output[name] = strVal;
       continue;
     }
     output[name] = value;
@@ -78,11 +112,179 @@ function validatePayload(
   return output;
 }
 
+async function parseRequestPayload(
+  c: Context,
+  resource: DefineResourceResult,
+  config: ResolvedAstrakeConfig,
+  mode: "create" | "update"
+): Promise<Record<string, unknown>> {
+  const contentType = c.req.header("content-type") ?? "";
+  if (hasFileFields(resource) && contentType.includes("multipart/form-data")) {
+    const rawBody = await c.req.parseBody({ all: true });
+    const fileMap = await handleFileUpload(c, resource, config, rawBody);
+    const textFields: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(rawBody)) {
+      if (typeof v === "string") textFields[k] = v;
+    }
+    const payload = validatePayload(resource, textFields, mode);
+    for (const [name, field] of Object.entries(resource.fields)) {
+      if (field.type !== "file" && field.type !== "file[]") continue;
+      if (field.readOnly) continue;
+      const uploaded = fileMap[name];
+      const textSupplied = textFields[name];
+      if (uploaded !== undefined) {
+        if (mode === "update" && (field.createOnly || field.immutable)) {
+          throw new AstrakeHttpError(400, "FIELD_IMMUTABLE", `Field "${name}" is immutable after creation.`);
+        }
+        payload[name] = uploaded;
+      } else if (textSupplied !== undefined) {
+        if (mode === "update" && (field.createOnly || field.immutable)) {
+          throw new AstrakeHttpError(400, "FIELD_IMMUTABLE", `Field "${name}" is immutable after creation.`);
+        }
+        payload[name] = textSupplied;
+      } else if (mode === "create" && field.required) {
+        throw new AstrakeHttpError(400, "VALIDATION_ERROR", `Field "${name}" is required.`);
+      }
+    }
+    return payload;
+  }
+
+  const rawJson = parseBody(await c.req.json().catch(() => ({})));
+  const payload = validatePayload(resource, rawJson, mode);
+  for (const [name, field] of Object.entries(resource.fields)) {
+    if (field.type !== "file" && field.type !== "file[]") continue;
+    if (field.readOnly) continue;
+    if (Object.prototype.hasOwnProperty.call(rawJson, name)) {
+      if (mode === "update" && (field.createOnly || field.immutable)) {
+        throw new AstrakeHttpError(400, "FIELD_IMMUTABLE", `Field "${name}" is immutable after creation.`);
+      }
+      if (rawJson[name] !== undefined) {
+        payload[name] = rawJson[name];
+      }
+    } else if (mode === "create" && field.required) {
+      throw new AstrakeHttpError(400, "VALIDATION_ERROR", `Field "${name}" is required.`);
+    }
+  }
+  return payload;
+}
+
 function errorResponse(message: string, status: number, requestId?: string): Response {
   return new Response(
     JSON.stringify({ ok: false, error: message, ...(requestId ? { requestId } : {}) }),
     { status, headers: { "Content-Type": "application/json" } }
   );
+}
+
+interface ExtractedHttpError {
+  status: number;
+  code: string;
+  message: string;
+  details?: unknown;
+}
+
+function extractHttpError(err: unknown): ExtractedHttpError | null {
+  if (err instanceof AstrakeHttpError) {
+    return { status: err.status, code: err.code, message: err.message, details: err.details };
+  }
+  if (err instanceof AstrakeDuplicateError) {
+    return { status: 409, code: "CONFLICT", message: err.message };
+  }
+  if (err && typeof err === "object") {
+    const rec = err as Record<string, unknown>;
+    const rawStatus = typeof rec.status === "number" ? rec.status : typeof rec.statusCode === "number" ? rec.statusCode : undefined;
+    if (rawStatus !== undefined && Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus <= 499) {
+      const code = typeof rec.code === "string" && rec.code ? rec.code : "BAD_REQUEST";
+      const message = typeof rec.message === "string" && rec.message ? rec.message : "Request failed";
+      return { status: rawStatus, code, message, details: rec.details };
+    }
+  }
+  return null;
+}
+
+function formatRouteError(
+  err: unknown,
+  c: Context,
+  config: ResolvedAstrakeConfig,
+  logger: AstrakeLogger,
+  label: string
+): Response {
+  const requestId = c.get("requestId") as string | undefined;
+  const httpErr = extractHttpError(err);
+  if (httpErr) {
+    return c.json(
+      {
+        ok: false,
+        error: httpErr.message,
+        code: httpErr.code,
+        ...(httpErr.details !== undefined ? { details: httpErr.details } : {}),
+        ...(requestId ? { requestId } : {})
+      },
+      httpErr.status as 400
+    );
+  }
+  logger.error(label, err, requestId);
+  const message = config.mode === "production"
+    ? "Internal server error"
+    : (err instanceof Error ? err.message : String(err));
+  return c.json(
+    {
+      ok: false,
+      error: message,
+      ...(requestId ? { requestId } : {})
+    },
+    500
+  );
+}
+
+function stripSensitiveFields(
+  record: Record<string, unknown>,
+  resource: DefineResourceResult
+): Record<string, unknown> {
+  const excluded = new Set(resource.excludeFields ?? []);
+  const clean: Record<string, unknown> = { ...record };
+  for (const [name, field] of Object.entries(resource.fields)) {
+    if (field.hidden || field.writeOnly || field.encrypted || excluded.has(name)) {
+      delete clean[name];
+    }
+  }
+  for (const ex of excluded) {
+    delete clean[ex];
+  }
+  return clean;
+}
+
+function redactForAudit(
+  record: Record<string, unknown>,
+  resource: DefineResourceResult
+): Record<string, unknown> {
+  const redacted: Record<string, unknown> = { ...record };
+  for (const [name, field] of Object.entries(resource.fields)) {
+    if ((field.hidden || field.writeOnly || field.encrypted) && name in redacted && redacted[name] !== undefined) {
+      redacted[name] = "[REDACTED]";
+    }
+  }
+  return redacted;
+}
+
+async function runInOptionalTx<T>(
+  db: AstrakeDatabase,
+  transactional: boolean,
+  fn: (txDb: AstrakeDatabase, tx?: AstrakeSqlTransaction) => Promise<T>
+): Promise<T> {
+  if (transactional) {
+    return db.withTransaction((txDb, tx) => fn(txDb, tx));
+  }
+  return fn(db, undefined);
+}
+
+async function flushPostCommit(callbacks: Array<() => Promise<void> | void>, logger: AstrakeLogger, requestId?: string): Promise<void> {
+  for (const cb of callbacks) {
+    try {
+      await cb();
+    } catch (err) {
+      logger.error("hook:onCommit", err, requestId);
+    }
+  }
 }
 
 function getScopeOption(
@@ -113,12 +315,29 @@ async function resolveComputed(
   return { ...record, ...Object.fromEntries(entries) };
 }
 
+function filterIncludeByScope(
+  relatedRecord: Record<string, unknown> | null,
+  relatedResource: DefineResourceResult,
+  auth: AstrakeAuthResult | undefined,
+  userRoles: string[]
+): Record<string, unknown> | null {
+  if (!relatedRecord) return null;
+  const scopeDef = relatedResource.permissions?.scope;
+  const scopeVal = scopeDef && auth?.scope?.[scopeDef.field];
+  if (scopeDef && scopeVal !== undefined && relatedRecord[scopeDef.field] !== scopeVal) {
+    return null;
+  }
+  return filterFieldsByRole(relatedRecord, relatedResource, userRoles);
+}
+
 async function resolveIncludes(
   record: Record<string, unknown>,
   resource: DefineResourceResult,
   includes: string[],
   allResources: DefineResourceResult[],
-  database: AstrakeDatabase
+  database: AstrakeDatabase,
+  auth?: AstrakeAuthResult,
+  userRoles: string[] = []
 ): Promise<Record<string, unknown>> {
   if (!resource.relations || includes.length === 0) return record;
   const resolved: Record<string, unknown> = { ...record };
@@ -137,13 +356,15 @@ async function resolveIncludes(
         continue;
       }
       const matchField = relation.matchOn ?? "id";
-      if (matchField === "id") {
-        resolved[includeName] = await database.get(relatedResource, String(fkValue));
-      } else {
-        resolved[includeName] = await database.getByField(relatedResource, matchField, fkValue);
-      }
+      const rel = matchField === "id"
+        ? await database.get(relatedResource, String(fkValue))
+        : await database.getByField(relatedResource, matchField, fkValue);
+      resolved[includeName] = filterIncludeByScope(rel, relatedResource, auth, userRoles);
     } else if (relation.type === "hasMany") {
-      resolved[includeName] = await database.listByField(relatedResource, relation.foreignKey, record.id);
+      const relRows = await database.listByField(relatedResource, relation.foreignKey, record.id);
+      resolved[includeName] = relRows
+        .map((r) => filterIncludeByScope(r, relatedResource, auth, userRoles))
+        .filter((r): r is Record<string, unknown> => r !== null);
     }
   }
 
@@ -155,7 +376,9 @@ async function resolveIncludesBatch(
   resource: DefineResourceResult,
   includes: string[],
   allResources: DefineResourceResult[],
-  database: AstrakeDatabase
+  database: AstrakeDatabase,
+  auth?: AstrakeAuthResult,
+  userRoles: string[] = []
 ): Promise<Record<string, unknown>[]> {
   if (!resource.relations || includes.length === 0) return records;
   const result = records.map(r => ({ ...r }));
@@ -180,15 +403,17 @@ async function resolveIncludesBatch(
       }
       for (const record of result) {
         const fkVal = record[relation.foreignKey];
-        record[includeName] = fkVal != null ? (lookup.get(String(fkVal)) ?? null) : null;
+        const rawRel = fkVal != null ? (lookup.get(String(fkVal)) ?? null) : null;
+        record[includeName] = filterIncludeByScope(rawRel, relatedResource, auth, userRoles);
       }
     } else if (relation.type === "hasMany") {
       const parentIds = result.map(r => r.id).filter(v => v != null) as string[];
       const allRelated = await database.listByIds(relatedResource, relation.foreignKey, parentIds);
       for (const record of result) {
-        record[includeName] = allRelated.filter(
-          r => String(r[relation.foreignKey]) === String(record.id)
-        );
+        record[includeName] = allRelated
+          .filter(r => String(r[relation.foreignKey]) === String(record.id))
+          .map(r => filterIncludeByScope(r, relatedResource, auth, userRoles))
+          .filter((r): r is Record<string, unknown> => r !== null);
       }
     }
   }
@@ -200,7 +425,7 @@ function filterFieldsByRole(
   resource: DefineResourceResult,
   userRoles: string[]
 ): Record<string, unknown> {
-  const filtered: Record<string, unknown> = { ...record };
+  const filtered = stripSensitiveFields(record, resource);
   for (const [name, field] of Object.entries(resource.fields)) {
     if (field.visibleTo && field.visibleTo.length > 0) {
       if (!userRoles.includes("super-admin") && !field.visibleTo.some((r) => userRoles.includes(r))) {
@@ -227,7 +452,7 @@ async function walkRoutes(dir: string): Promise<string[]> {
   return files;
 }
 
-async function loadResources(config: ResolvedAstrakeConfig): Promise<DefineResourceResult[]> {
+export async function loadResources(config: ResolvedAstrakeConfig): Promise<DefineResourceResult[]> {
   if (!config.routes) return [];
   const routeDir = path.resolve(config.rootDir, config.routes.dir);
   const files = await walkRoutes(routeDir);
@@ -304,7 +529,7 @@ async function authorize(
       subject: authResult.subject,
       roles: authResult.roles ?? (authResult.claims?.roles as string[] | undefined) ?? [],
       tenantId,
-      scopes: authResult.scopes,
+      scopes: authResult.scopes ?? authResult.scope,
       claims: authResult.claims
     };
     c.set("user", principal);
@@ -372,6 +597,8 @@ async function writeAudit(
     (typeof resource.audit === "object" && resource.audit.hashChain)
   );
   const tenantId = extractTenantIdFromAuth(config, auth);
+  const safeOld = redactForAudit(oldValue, resource);
+  const safeNew = redactForAudit(newValue, resource);
   await database.writeAuditLog(
     {
       resource: resource.resource,
@@ -379,8 +606,8 @@ async function writeAudit(
       record_id: recordId,
       actor_subject: auth?.subject ?? "anonymous",
       actor_strategy: auth?.strategy ?? "none",
-      old_value: JSON.stringify(oldValue),
-      new_value: JSON.stringify(newValue),
+      old_value: JSON.stringify(safeOld),
+      new_value: JSON.stringify(safeNew),
       request_id: audit.requestId,
       request_path: audit.path,
       timestamp: new Date().toISOString(),
@@ -388,6 +615,53 @@ async function writeAudit(
     },
     { hashChain }
   );
+}
+
+function mergeRedactedInput(
+  record: Record<string, unknown>,
+  input: Record<string, unknown>,
+  resource: DefineResourceResult
+): Record<string, unknown> {
+  const out = redactForAudit(record, resource);
+  for (const [name, field] of Object.entries(resource.fields)) {
+    if ((field.hidden || field.writeOnly || field.encrypted) && Object.prototype.hasOwnProperty.call(input, name) && input[name] !== undefined) {
+      out[name] = "[REDACTED]";
+    }
+  }
+  return out;
+}
+
+function handlePermissionError(
+  err: unknown,
+  c: Context,
+  config: ResolvedAstrakeConfig,
+  logger: AstrakeLogger
+): Response {
+  if (err instanceof Response) return err;
+  if (extractHttpError(err)) {
+    return formatRouteError(err, c, config, logger, "permit");
+  }
+  const requestId = c.get("requestId") as string | undefined;
+  logger.error("permit", err, requestId);
+  return errorResponse(config.mode === "production" ? "Forbidden" : String(err), 403, requestId);
+}
+
+function extractCookieToken(c: Context, cookieName?: string): string | undefined {
+  if (!cookieName) return undefined;
+  const cookieHeader = c.req.header("cookie");
+  if (!cookieHeader) return undefined;
+  for (const part of cookieHeader.split(";")) {
+    const eqIdx = part.indexOf("=");
+    if (eqIdx === -1) continue;
+    if (part.slice(0, eqIdx).trim() === cookieName) {
+      try {
+        return decodeURIComponent(part.slice(eqIdx + 1).trim());
+      } catch {
+        return part.slice(eqIdx + 1).trim();
+      }
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -415,12 +689,25 @@ export async function initAstrakeServer(configOrPath: AstrakeConfig | string): P
       maxReplayBuffer: config.realtime.maxReplayBuffer
     }
   );
-  const database = new AstrakeDatabase(config.database, events, config.multiTenancy);
   const resources: DefineResourceResult[] = config.resources
     ? config.resources
     : config.routes
       ? await loadResources(config)
       : [];
+
+  const usesEncryption = resources.some((r) =>
+    Object.values(r.fields).some((f) => f.encrypted === true)
+  );
+  if (usesEncryption) {
+    if (!config.encryption?.key) {
+      throw new Error("A resource declares encrypted fields, but config.encryption.key is missing.");
+    }
+    validateEncryptionKey(config.encryption.key);
+  } else if (config.encryption?.key) {
+    validateEncryptionKey(config.encryption.key);
+  }
+
+  const database = new AstrakeDatabase(config.database, events, config.multiTenancy, config.encryption?.key);
 
   const { upgradeWebSocket, websocket } = createBunWebSocket();
   const app = new Hono<{ Variables: AppVariables }>();
@@ -460,12 +747,13 @@ export async function initAstrakeServer(configOrPath: AstrakeConfig | string): P
   app.onError((err, c) => {
     logger.error("app:error", err, c.get("requestId"));
 
-    if (err instanceof AstrakeHttpError) {
+    const httpErr = extractHttpError(err);
+    if (httpErr) {
       return c.json({
         ok: false,
-        error: { code: err.code, message: err.message, details: err.details },
+        error: { code: httpErr.code, message: httpErr.message, details: httpErr.details },
         requestId: c.get("requestId")
-      }, err.status as 400);
+      }, httpErr.status as 400);
     }
 
     const isProd = config.mode === "production";
@@ -473,7 +761,7 @@ export async function initAstrakeServer(configOrPath: AstrakeConfig | string): P
       ok: false,
       error: {
         code: "INTERNAL_SERVER_ERROR",
-        message: isProd ? "An unexpected internal error occurred." : (err as Error).message,
+        message: isProd ? "Internal server error" : (err as Error).message,
         details: isProd ? undefined : (err as Error).stack
       },
       requestId: c.get("requestId")
@@ -542,6 +830,10 @@ export async function initAstrakeServer(configOrPath: AstrakeConfig | string): P
   await database.connect();
   await database.ensureAuditTable();
   await database.ensureCronLogTable();
+  await database.ensureSequencesTable();
+  if (config.database.auditImmutable) {
+    await database.installAuditImmutabilityTrigger();
+  }
 
   const migrationEngine = new AstrakeMigrationEngine(database, config, logger);
   try {
@@ -559,14 +851,29 @@ export async function initAstrakeServer(configOrPath: AstrakeConfig | string): P
     ? createAIService(config.ai, database.sql, config.database.client)
     : undefined;
 
-  const rateLimitStore = config.rateLimit.enabled
-    ? (config.rateLimit.store === "database"
+  const hookServices: ResourceHookServices = {
+    email: emailService,
+    ai: aiService,
+    logger,
+    events,
+    realtime
+  };
+
+  let sharedRateLimitStore: RateLimitStore | undefined;
+  const getRateLimitStore = (): RateLimitStore => {
+    if (!sharedRateLimitStore) {
+      sharedRateLimitStore = config.rateLimit.store === "database"
         ? new DatabaseRateLimitStore(database.sql, {
             client: config.database.client,
             schema: config.database.client === "postgresql" ? config.database.schema : undefined
           })
-        : new MemoryRateLimitStore())
-    : undefined;
+        : new MemoryRateLimitStore();
+    }
+    return sharedRateLimitStore;
+  };
+  if (config.rateLimit.enabled) {
+    getRateLimitStore();
+  }
 
   logger.event("init", "starting astrake server...");
   events.emit("lifecycle:init", { config });
@@ -577,7 +884,7 @@ export async function initAstrakeServer(configOrPath: AstrakeConfig | string): P
 
     const globalRl  = config.rateLimit;
     const resourceRl = resource.rateLimit;
-    const applyRl   = globalRl.enabled && !resourceRl?.disabled;
+    const applyRl   = resourceRl ? !resourceRl.disabled : globalRl.enabled;
 
     if (applyRl) {
       const effectiveMax      = resourceRl?.max      ?? globalRl.max;
@@ -585,7 +892,8 @@ export async function initAstrakeServer(configOrPath: AstrakeConfig | string): P
       const rlMw = rateLimit({
         limit:    effectiveMax,
         windowMs: effectiveWindowMs,
-        store:    rateLimitStore,
+        trustProxy: config.server.trustProxy,
+        store:    getRateLimitStore(),
       });
       const seenReq = new WeakSet<Request>();
       const guardedRl: import("hono").MiddlewareHandler = async (c, next) => {
@@ -608,10 +916,9 @@ export async function initAstrakeServer(configOrPath: AstrakeConfig | string): P
       if (auth instanceof Response) {
         return auth;
       }
-      const denied = await checkPermission(resource, "GET_LIST", auth).catch((err) => {
-        logger.error("permit", err, c.get("requestId"));
-        return err instanceof Response ? err : errorResponse(String(err), 403, c.get("requestId"));
-      });
+      const denied = await checkPermission(resource, "GET_LIST", auth).catch((err) =>
+        handlePermissionError(err, c, config, logger)
+      );
       if (denied) return denied;
       const { page, pageSize } = parsePagination(
         c,
@@ -632,16 +939,16 @@ export async function initAstrakeServer(configOrPath: AstrakeConfig | string): P
 
       const includeParam = c.req.query("include");
       const includes = includeParam ? includeParam.split(",").map((s) => s.trim()).filter(Boolean) : [];
+      const userRoles = auth?.roles ?? (auth?.claims?.roles as string[] | undefined) ?? [];
       let items = result.items;
       if (includes.length > 0) {
-        items = await resolveIncludesBatch(items, resource, includes, resources, reqDb);
+        items = await resolveIncludesBatch(items, resource, includes, resources, reqDb, auth, userRoles);
       }
       if (resource.computed) {
         items = await Promise.all(
           items.map(async (record) => await resolveComputed(record, resource, auth, reqDb))
         );
       }
-      const userRoles = auth?.roles ?? (auth?.claims?.roles as string[] | undefined) ?? [];
       items = items.map(record => filterFieldsByRole(record, resource, userRoles));
       const totalPages = result.pageSize > 0 ? Math.ceil(result.total / result.pageSize) : 0;
       const hasNextPage = result.page < totalPages;
@@ -656,7 +963,9 @@ export async function initAstrakeServer(configOrPath: AstrakeConfig | string): P
           return errorResponse(String(err), 401, c.get("requestId"));
         });
         if (auth instanceof Response) return auth;
-        const denied = await checkPermission(resource, "GET_LIST", auth);
+        const denied = await checkPermission(resource, "GET_LIST", auth).catch((err) =>
+          handlePermissionError(err, c, config, logger)
+        );
         if (denied) return denied;
         const maxRows = csvOpts.maxRows ?? 10_000;
         const scopeOption = getScopeOption(resource, auth);
@@ -682,164 +991,303 @@ export async function initAstrakeServer(configOrPath: AstrakeConfig | string): P
       });
     }
 
-    app.post(`${resourceBase}/bulk`, async (c) => {
-      if (resource.readOnly) return c.json({ ok: false, error: "Method Not Allowed" }, 405);
-      const auth = await authorize(config, resource, c, undefined, database).catch((err) => {
-        logger.event("auth", String(err));
-        return errorResponse(String(err), 401, c.get("requestId"));
-      });
-      if (auth instanceof Response) return auth;
+    const bulkConfig = typeof resource.bulk === "object" ? resource.bulk : undefined;
+    const bulkEnabled =
+      config.bulk.enabled !== false &&
+      resource.bulk !== false &&
+      bulkConfig?.enabled !== false;
 
-      const requestId = c.get("requestId");
-      const body = await c.req.json().catch(() => ({})) as Record<string, unknown>;
-      const operation = (body.operation as "create" | "update" | "delete") ?? "create";
+    if (bulkEnabled) {
+      app.post(`${resourceBase}/bulk`, async (c) => {
+        if (resource.readOnly) return c.json({ ok: false, error: "Method Not Allowed" }, 405);
+        const auth = await authorize(config, resource, c, undefined, database).catch((err) => {
+          logger.event("auth", String(err));
+          return errorResponse(String(err), 401, c.get("requestId"));
+        });
+        if (auth instanceof Response) return auth;
 
-      if ((operation === "update" || operation === "delete") && resource.immutable) {
-        return c.json({ ok: false, error: "Method Not Allowed" }, 405);
-      }
+        const requestId = c.get("requestId");
+        const body = await c.req.json().catch(() => ({})) as Record<string, unknown>;
+        const rawOp = body.operation ?? "create";
+        if (rawOp !== "create" && rawOp !== "update" && rawOp !== "delete") {
+          return c.json({ ok: false, error: `Invalid bulk operation "${String(rawOp)}". Expected "create", "update", or "delete".`, requestId }, 400);
+        }
+        const operation = rawOp;
 
-      const permMethod: ResourceMethod =
-        operation === "create" ? "POST" : operation === "update" ? "PUT" : "DELETE";
-      const denied = await checkPermission(resource, permMethod, auth).catch((err) => {
-        logger.error("permit", err, requestId);
-        return err instanceof Response ? err : errorResponse(String(err), 403, requestId);
-      });
-      if (denied) return denied;
-
-      const rawRecords: unknown[] = Array.isArray(body.records) ? body.records : [];
-      if (rawRecords.length === 0) {
-        return c.json({ ok: false, error: "No records provided in body.records" }, 400);
-      }
-
-      const audit = buildAudit("POST", new URL(c.req.url).pathname, requestId);
-      const transactional = resource.bulk?.transactional !== false;
-      const reqDb = c.get("db") ?? database;
-      const tenantId = extractTenantIdFromAuth(config, auth);
-      const scopeOption = getScopeOption(resource, auth);
-      const userRoles = auth?.roles ?? (auth?.claims?.roles as string[] | undefined) ?? [];
-
-      if (operation === "delete") {
-        const ids = rawRecords.map(String);
-        const existingMap = new Map<string, Record<string, unknown>>();
-        if (scopeOption || resource.permissions?.allowRecord || resource.audit) {
-          for (const id of ids) {
-            const existing = await reqDb.get(resource, id);
-            if (existing) {
-              if (scopeOption && existing[scopeOption.field] !== scopeOption.value) {
-                return errorResponse("Forbidden", 403, requestId);
-              }
-              if (resource.permissions?.allowRecord) {
-                const ok = await resource.permissions.allowRecord(auth as AstrakeAuthResult, existing);
-                if (!ok) return errorResponse("Forbidden", 403, requestId);
-              }
-              existingMap.set(id, existing);
-            }
-          }
+        if ((operation === "update" || operation === "delete") && resource.immutable) {
+          return c.json({ ok: false, error: "Method Not Allowed" }, 405);
         }
 
-        const dbResults = await reqDb.deleteBulk(resource, ids, audit);
-        let dbIdx = 0;
-        const results = await Promise.all(ids.map(async (id) => {
-          const result = dbResults[dbIdx++]!;
-          if (result.success && result.data) {
-            const oldSnapshot = existingMap.get(id) ?? {};
-            await writeAudit(config, reqDb, resource, "delete", auth, audit, oldSnapshot, {}, id);
-            await resource.hooks?.afterDelete?.(result.data);
-            const eventPayload: ResourceEventPayload = { resource: resource.resource, action: "deleted", record: result.data, audit, tenantId };
-            events.emit("resource:delete:after", eventPayload);
-            events.emit(`resource:${resource.resource}:afterDelete`, eventPayload);
-            realtime.publish(eventPayload);
-          }
-          return result;
-        }));
-        const filteredResults = results.map(r => r.data ? { ...r, data: filterFieldsByRole(r.data, resource, userRoles) } : r);
-        return c.json({ ok: true, results: filteredResults });
-      }
+        const updatePermMethod: ResourceMethod = resource.updateMethod === "put" ? "PUT" : "PATCH";
+        const permMethod: ResourceMethod =
+          operation === "create" ? "POST" : operation === "update" ? updatePermMethod : "DELETE";
+        const denied = await checkPermission(resource, permMethod, auth).catch((err) =>
+          handlePermissionError(err, c, config, logger)
+        );
+        if (denied) return denied;
 
-      const isUpdate = operation === "update";
-      const processedInputs: (Record<string, unknown> | { _error: string })[] = [];
-      const existingSnapshots = new Map<string, Record<string, unknown>>();
+        const rawRecords: unknown[] = Array.isArray(body.records) ? body.records : [];
+        if (rawRecords.length === 0) {
+          return c.json({ ok: false, error: "No records provided in body.records" }, 400);
+        }
 
-      for (const raw of rawRecords) {
-        try {
-          const parsedRaw = parseBody(raw);
-          if (isUpdate) {
-            const targetId = String(parsedRaw.id ?? "");
-            if (scopeOption || resource.permissions?.allowRecord || resource.audit) {
-              const existing = targetId ? await reqDb.get(resource, targetId) : null;
-              if (!existing) {
-                if (transactional) return c.json({ ok: false, error: `Not found: ${targetId}` }, 404);
-                processedInputs.push({ _error: `Not found: ${targetId}` });
-                continue;
-              }
-              if (scopeOption && existing[scopeOption.field] !== scopeOption.value) {
-                return errorResponse("Forbidden", 403, requestId);
-              }
-              if (resource.permissions?.allowRecord) {
-                const ok = await resource.permissions.allowRecord(auth as AstrakeAuthResult, existing);
-                if (!ok) return errorResponse("Forbidden", 403, requestId);
-              }
-              existingSnapshots.set(targetId, existing);
+        const maxBatchSize = bulkConfig?.maxBatchSize ?? config.bulk.maxBatchSize;
+        if (rawRecords.length > maxBatchSize) {
+          return c.json({ ok: false, error: `Bulk batch size ${rawRecords.length} exceeds maximum allowed (${maxBatchSize})`, requestId }, 400);
+        }
+
+        const audit = buildAudit("POST", new URL(c.req.url).pathname, requestId);
+        const bulkTransactional = bulkConfig?.transactional !== false;
+        const useItemTx = resource.transactional !== false;
+        const reqDb = c.get("db") ?? database;
+        const tenantId = extractTenantIdFromAuth(config, auth);
+        const scopeOption = getScopeOption(resource, auth);
+        const userRoles = auth?.roles ?? (auth?.claims?.roles as string[] | undefined) ?? [];
+
+        const processBulkItem = async (
+          txDb: AstrakeDatabase,
+          tx: AstrakeSqlTransaction | undefined,
+          raw: unknown,
+          postCommitQueue: Array<() => Promise<void> | void>,
+          pendingEvents: Array<{ eventName: keyof AstrakeEventMap; payload: ResourceEventPayload }>
+        ): Promise<{ success: boolean; id?: string; data?: Record<string, unknown>; error?: string }> => {
+          const itemCallbacks: Array<() => Promise<void> | void> = [];
+          const onCommit = (fn: () => Promise<void> | void) => {
+            itemCallbacks.push(fn);
+          };
+
+          if (operation === "delete") {
+            const targetId = typeof raw === "object" && raw !== null && "id" in raw
+              ? String((raw as Record<string, unknown>).id ?? "")
+              : String(raw ?? "");
+            if (!targetId) {
+              throw new AstrakeHttpError(400, "VALIDATION_ERROR", "Missing record id for bulk delete.");
             }
+            const existing = await txDb.get(resource, targetId, { forUpdate: Boolean(tx) });
+            if (!existing) {
+              throw new AstrakeHttpError(404, "NOT_FOUND", `Not found: ${targetId}`);
+            }
+            if (scopeOption && existing[scopeOption.field] !== scopeOption.value) {
+              throw new AstrakeHttpError(403, "FORBIDDEN", "Forbidden");
+            }
+            if (resource.permissions?.allowRecord) {
+              const allowedRecord = await resource.permissions.allowRecord(auth as AstrakeAuthResult, existing);
+              if (!allowedRecord) throw new AstrakeHttpError(403, "FORBIDDEN", "Forbidden");
+            }
+            const ctx: ResourceHookContext = {
+              id: targetId,
+              operation: "delete",
+              input: {},
+              existing,
+              state: {},
+              auth,
+              resource,
+              database: txDb,
+              tx,
+              services: hookServices,
+              onCommit
+            };
+            await resource.hooks?.beforeDelete?.(ctx);
+            const record = await txDb.delete(resource, targetId, audit);
+            if (!record) {
+              throw new AstrakeHttpError(404, "NOT_FOUND", `Not found: ${targetId}`);
+            }
+            await writeAudit(config, txDb, resource, "delete", auth, audit, record, {}, targetId);
+            ctx.result = record;
+            await resource.hooks?.afterDelete?.(record, ctx);
+
+            const cleanRecord = stripSensitiveFields(record, resource);
+            const eventPayload: ResourceEventPayload = {
+              id: targetId,
+              resource: resource.resource,
+              action: "deleted",
+              record: cleanRecord,
+              audit,
+              tenantId,
+              scope: scopeOption ? { [scopeOption.field]: scopeOption.value } : undefined
+            };
+            postCommitQueue.push(...itemCallbacks);
+            pendingEvents.push(
+              { eventName: "resource:delete:after", payload: eventPayload },
+              { eventName: `resource:${resource.resource}:afterDelete`, payload: eventPayload }
+            );
+            return { success: true, id: targetId, data: filterFieldsByRole(cleanRecord, resource, userRoles) };
+          }
+
+          const isUpdate = operation === "update";
+          const parsedRaw = parseBody(raw);
+          let existingSnapshot: Record<string, unknown> = {};
+          let targetId: string | undefined;
+
+          if (isUpdate) {
+            targetId = String(parsedRaw.id ?? "");
+            if (!targetId) {
+              throw new AstrakeHttpError(400, "VALIDATION_ERROR", "Missing record id for bulk update.");
+            }
+            const existing = await txDb.get(resource, targetId, { forUpdate: Boolean(tx) });
+            if (!existing) {
+              throw new AstrakeHttpError(404, "NOT_FOUND", `Not found: ${targetId}`);
+            }
+            if (scopeOption && existing[scopeOption.field] !== scopeOption.value) {
+              throw new AstrakeHttpError(403, "FORBIDDEN", "Forbidden");
+            }
+            if (resource.permissions?.allowRecord) {
+              const allowedRecord = await resource.permissions.allowRecord(auth as AstrakeAuthResult, existing);
+              if (!allowedRecord) throw new AstrakeHttpError(403, "FORBIDDEN", "Forbidden");
+            }
+            existingSnapshot = existing;
           }
 
           const payload = validatePayload(resource, parsedRaw, isUpdate ? "update" : "create");
           if (scopeOption) {
             if (payload[scopeOption.field] !== undefined && payload[scopeOption.field] !== scopeOption.value) {
-              return errorResponse("Forbidden", 403, requestId);
+              throw new AstrakeHttpError(403, "FORBIDDEN", "Forbidden");
             }
             if (!isUpdate) {
               payload[scopeOption.field] = scopeOption.value;
             }
           }
 
-          const input = isUpdate
-            ? (resource.hooks?.beforeUpdate ? await resource.hooks.beforeUpdate({ id: String(parsedRaw.id), input: payload, auth, resource, database: reqDb }) : payload)
-            : (resource.hooks?.beforeCreate ? await resource.hooks.beforeCreate({ input: payload, auth, resource, database: reqDb }) : payload);
-          if (isUpdate && parsedRaw.id) {
-            input.id = parsedRaw.id;
-          }
-          processedInputs.push(input);
-        } catch (err) {
-          if (transactional) {
-            return c.json({ ok: false, error: `Validation error: ${String(err)}` }, 400);
-          }
-          processedInputs.push({ _error: String(err) });
-        }
-      }
+          const ctx: ResourceHookContext = {
+            ...(targetId ? { id: targetId } : {}),
+            operation: isUpdate ? "update" : "create",
+            input: payload,
+            ...(isUpdate ? { existing: existingSnapshot } : {}),
+            state: {},
+            auth,
+            resource,
+            database: txDb,
+            tx,
+            services: hookServices,
+            onCommit
+          };
 
-      const validInputs = processedInputs.filter((r): r is Record<string, unknown> => !("_error" in r));
-      const dbResults = isUpdate
-        ? await reqDb.updateBulk(resource, validInputs, audit)
-        : await reqDb.createBulk(resource, validInputs, audit);
+          const hookOut = isUpdate
+            ? (resource.hooks?.beforeUpdate ? await resource.hooks.beforeUpdate(ctx) : undefined)
+            : (resource.hooks?.beforeCreate ? await resource.hooks.beforeCreate(ctx) : undefined);
+          const input = hookOut ?? ctx.input;
 
-      let dbIdx = 0;
-      const results = await Promise.all(processedInputs.map(async (r) => {
-        if ("_error" in r) return { success: false, error: (r as { _error: string })._error };
-        const result = dbResults[dbIdx++]!;
-        if (result.success && result.data) {
-          const recordId = String(result.id ?? result.data.id ?? "");
           if (isUpdate) {
-            await writeAudit(config, reqDb, resource, "update", auth, audit, existingSnapshots.get(recordId) ?? {}, result.data, recordId);
-            await resource.hooks?.afterUpdate?.(result.data);
-            const eventPayload: ResourceEventPayload = { resource: resource.resource, action: "updated", record: result.data, audit, tenantId };
-            events.emit("resource:update:after", eventPayload);
-            events.emit(`resource:${resource.resource}:afterUpdate`, eventPayload);
-            realtime.publish(eventPayload);
+            const record = await txDb.update(resource, targetId!, input, audit);
+            if (!record) {
+              throw new AstrakeHttpError(404, "NOT_FOUND", `Not found: ${targetId}`);
+            }
+            const auditNew = mergeRedactedInput(record, input, resource);
+            await writeAudit(config, txDb, resource, "update", auth, audit, existingSnapshot, auditNew, targetId!);
+            ctx.result = record;
+            await resource.hooks?.afterUpdate?.(record, ctx);
+
+            const cleanRecord = stripSensitiveFields(record, resource);
+            const eventPayload: ResourceEventPayload = {
+              id: targetId,
+              resource: resource.resource,
+              action: "updated",
+              record: cleanRecord,
+              audit,
+              tenantId,
+              scope: scopeOption ? { [scopeOption.field]: scopeOption.value } : undefined
+            };
+            postCommitQueue.push(...itemCallbacks);
+            pendingEvents.push(
+              { eventName: "resource:update:after", payload: eventPayload },
+              { eventName: `resource:${resource.resource}:afterUpdate`, payload: eventPayload }
+            );
+            return { success: true, id: targetId, data: filterFieldsByRole(cleanRecord, resource, userRoles) };
           } else {
-            await writeAudit(config, reqDb, resource, "create", auth, audit, {}, result.data, recordId);
-            await resource.hooks?.afterCreate?.(result.data);
-            const eventPayload: ResourceEventPayload = { resource: resource.resource, action: "created", record: result.data, audit, tenantId };
-            events.emit("resource:create:after", eventPayload);
-            events.emit(`resource:${resource.resource}:afterCreate`, eventPayload);
-            realtime.publish(eventPayload);
+            const record = await txDb.create(resource, input, audit);
+            const recordId = String(record.id ?? "");
+            const auditNew = mergeRedactedInput(record, input, resource);
+            await writeAudit(config, txDb, resource, "create", auth, audit, {}, auditNew, recordId);
+            ctx.result = record;
+            await resource.hooks?.afterCreate?.(record, ctx);
+
+            const cleanRecord = stripSensitiveFields(record, resource);
+            const eventPayload: ResourceEventPayload = {
+              id: recordId,
+              resource: resource.resource,
+              action: "created",
+              record: cleanRecord,
+              audit,
+              tenantId,
+              scope: scopeOption ? { [scopeOption.field]: scopeOption.value } : undefined
+            };
+            postCommitQueue.push(...itemCallbacks);
+            pendingEvents.push(
+              { eventName: "resource:create:after", payload: eventPayload },
+              { eventName: `resource:${resource.resource}:afterCreate`, payload: eventPayload }
+            );
+            return { success: true, id: recordId, data: filterFieldsByRole(cleanRecord, resource, userRoles) };
+          }
+        };
+
+        if (bulkTransactional) {
+          const postCommitQueue: Array<() => Promise<void> | void> = [];
+          const pendingEvents: Array<{ eventName: keyof AstrakeEventMap; payload: ResourceEventPayload }> = [];
+          let results: Array<{ success: boolean; id?: string; data?: Record<string, unknown>; error?: string }>;
+          try {
+            results = await runInOptionalTx(reqDb, useItemTx, async (txDb, tx) => {
+              const out: Array<{ success: boolean; id?: string; data?: Record<string, unknown>; error?: string }> = [];
+              for (const raw of rawRecords) {
+                out.push(await processBulkItem(txDb, tx, raw, postCommitQueue, pendingEvents));
+              }
+              return out;
+            });
+          } catch (err) {
+            return formatRouteError(err, c, config, logger, "bulk");
+          }
+
+          await flushPostCommit(postCommitQueue, logger, requestId);
+          for (const ev of pendingEvents) {
+            events.emit(ev.eventName, ev.payload);
+          }
+          for (const ev of pendingEvents) {
+            if (
+              ev.eventName === "resource:create:after" ||
+              ev.eventName === "resource:update:after" ||
+              ev.eventName === "resource:delete:after"
+            ) {
+              realtime.publish(ev.payload, resource);
+            }
+          }
+          return c.json({ ok: true, results });
+        }
+
+        const results: Array<{ success: boolean; id?: string; data?: Record<string, unknown>; error?: string }> = [];
+        for (const raw of rawRecords) {
+          const postCommitQueue: Array<() => Promise<void> | void> = [];
+          const pendingEvents: Array<{ eventName: keyof AstrakeEventMap; payload: ResourceEventPayload }> = [];
+          try {
+            const itemResult = await runInOptionalTx(reqDb, useItemTx, (txDb, tx) =>
+              processBulkItem(txDb, tx, raw, postCommitQueue, pendingEvents)
+            );
+            await flushPostCommit(postCommitQueue, logger, requestId);
+            for (const ev of pendingEvents) {
+              events.emit(ev.eventName, ev.payload);
+            }
+            for (const ev of pendingEvents) {
+              if (
+                ev.eventName === "resource:create:after" ||
+                ev.eventName === "resource:update:after" ||
+                ev.eventName === "resource:delete:after"
+              ) {
+                realtime.publish(ev.payload, resource);
+              }
+            }
+            results.push(itemResult);
+          } catch (err) {
+            const httpErr = extractHttpError(err);
+            if (httpErr && httpErr.status === 403) {
+              return errorResponse(httpErr.message, 403, requestId);
+            }
+            const errMsg = httpErr
+              ? httpErr.message
+              : (config.mode === "production" ? "Operation failed" : String(err));
+            results.push({ success: false, error: errMsg });
           }
         }
-        return result;
-      }));
-      const filteredResults = results.map(r => r.data ? { ...r, data: filterFieldsByRole(r.data, resource, userRoles) } : r);
-      return c.json({ ok: true, results: filteredResults });
-    });
+        return c.json({ ok: true, results });
+      });
+    }
 
     app.post(resourceBase, async (c) => {
       if (resource.readOnly) return c.json({ ok: false, error: "Method Not Allowed" }, 405);
@@ -850,29 +1298,17 @@ export async function initAstrakeServer(configOrPath: AstrakeConfig | string): P
       if (auth instanceof Response) {
         return auth;
       }
-      const denied = await checkPermission(resource, "POST", auth).catch((err) => {
-        logger.error("permit", err, c.get("requestId"));
-        return err instanceof Response ? err : errorResponse(String(err), 403, c.get("requestId"));
-      });
+      const denied = await checkPermission(resource, "POST", auth).catch((err) =>
+        handlePermissionError(err, c, config, logger)
+      );
       if (denied) return denied;
       const requestId = c.get("requestId");
       const reqDb = c.get("db") ?? database;
       let payload: Record<string, unknown>;
       try {
-        const contentType = c.req.header("content-type") ?? "";
-        if (hasFileFields(resource) && contentType.includes("multipart/form-data")) {
-          const fileMap = await handleFileUpload(c, resource, config);
-          const rawBody = await c.req.parseBody().catch(() => ({}));
-          const textFields: Record<string, unknown> = {};
-          for (const [k, v] of Object.entries(rawBody)) {
-            if (typeof v === "string") textFields[k] = v;
-          }
-          payload = validatePayload(resource, { ...textFields, ...fileMap }, "create");
-        } else {
-          payload = validatePayload(resource, parseBody(await c.req.json().catch(() => ({}))), "create");
-        }
+        payload = await parseRequestPayload(c, resource, config, "create");
       } catch (err) {
-        return c.json({ ok: false, error: String(err) }, 400);
+        return formatRouteError(err, c, config, logger, "validate:create");
       }
 
       const scopeOption = getScopeOption(resource, auth);
@@ -883,29 +1319,60 @@ export async function initAstrakeServer(configOrPath: AstrakeConfig | string): P
         payload[scopeOption.field] = scopeOption.value;
       }
 
-      const input = resource.hooks?.beforeCreate ? await resource.hooks.beforeCreate({ input: payload, auth, resource, database: reqDb }) : payload;
       const audit = buildAudit("POST", new URL(c.req.url).pathname, requestId);
       const tenantId = extractTenantIdFromAuth(config, auth);
-      const beforePayload: ResourceEventPayload = { resource: resource.resource, action: "created", record: input, audit, tenantId };
-      events.emit("resource:create:before", beforePayload);
+      const postCommitCallbacks: Array<() => Promise<void> | void> = [];
       let record: Record<string, unknown>;
       try {
-        record = await reqDb.create(resource, input, audit);
+        record = await runInOptionalTx(reqDb, resource.transactional !== false, async (txDb, tx) => {
+          const ctx: ResourceHookContext = {
+            operation: "create",
+            input: payload,
+            state: {},
+            auth,
+            resource,
+            database: txDb,
+            tx,
+            services: hookServices,
+            onCommit: (fn) => postCommitCallbacks.push(fn)
+          };
+          const hookOut = resource.hooks?.beforeCreate ? await resource.hooks.beforeCreate(ctx) : undefined;
+          const input = hookOut ?? ctx.input;
+          const beforePayload: ResourceEventPayload = {
+            resource: resource.resource,
+            action: "created",
+            record: stripSensitiveFields(input, resource),
+            audit,
+            tenantId
+          };
+          events.emit("resource:create:before", beforePayload);
+          const created = await txDb.create(resource, input, audit);
+          const auditNew = mergeRedactedInput(created, input, resource);
+          await writeAudit(config, txDb, resource, "create", auth, audit, {}, auditNew, created.id as string);
+          ctx.result = created;
+          await resource.hooks?.afterCreate?.(created, ctx);
+          return created;
+        });
       } catch (err) {
-        if (err instanceof AstrakeDuplicateError) {
-          return c.json({ ok: false, error: err.message }, 409);
-        }
-        logger.error("db:create", err, requestId);
-        return c.json({ ok: false, error: String(err) }, 500);
+        return formatRouteError(err, c, config, logger, "db:create");
       }
-      await writeAudit(config, reqDb, resource, "create", auth, audit, {}, record, record.id as string);
-      await resource.hooks?.afterCreate?.(record);
-      const eventPayload: ResourceEventPayload = { resource: resource.resource, action: "created", record, audit, tenantId };
+
+      await flushPostCommit(postCommitCallbacks, logger, requestId);
+      const cleanRecord = stripSensitiveFields(record, resource);
+      const eventPayload: ResourceEventPayload = {
+        id: String(cleanRecord.id ?? ""),
+        resource: resource.resource,
+        action: "created",
+        record: cleanRecord,
+        audit,
+        tenantId,
+        scope: scopeOption ? { [scopeOption.field]: scopeOption.value } : undefined
+      };
       events.emit("resource:create:after", eventPayload);
       events.emit(`resource:${resource.resource}:afterCreate`, eventPayload);
-      realtime.publish(eventPayload);
+      realtime.publish(eventPayload, resource);
       const userRoles = auth?.roles ?? (auth?.claims?.roles as string[] | undefined) ?? [];
-      return c.json({ ok: true, data: filterFieldsByRole(record, resource, userRoles) }, 201);
+      return c.json({ ok: true, data: filterFieldsByRole(cleanRecord, resource, userRoles) }, 201);
     });
 
     const updateHandler = async (c: Context<{ Variables: AppVariables }>) => {
@@ -918,59 +1385,98 @@ export async function initAstrakeServer(configOrPath: AstrakeConfig | string): P
       if (auth instanceof Response) {
         return auth;
       }
-      const denied = await checkPermission(resource, method, auth, c.req.param("id")).catch((err) => {
-        logger.error("permit", err, c.get("requestId"));
-        return err instanceof Response ? err : errorResponse(String(err), 403, c.get("requestId"));
-      });
+      const denied = await checkPermission(resource, method, auth, c.req.param("id")).catch((err) =>
+        handlePermissionError(err, c, config, logger)
+      );
       if (denied) return denied;
       const id = c.req.param("id") as string;
       const requestId = c.get("requestId");
       const reqDb = c.get("db") ?? database;
-      const existingSnapshot = await reqDb.get(resource, id);
-      if (!existingSnapshot) {
-        return c.json({ ok: false, error: "Not found" }, 404);
-      }
       const scopeOption = getScopeOption(resource, auth);
-      if (scopeOption && existingSnapshot[scopeOption.field] !== scopeOption.value) {
-        return errorResponse("Forbidden", 403, requestId);
+
+      let payload: Record<string, unknown>;
+      try {
+        payload = await parseRequestPayload(c, resource, config, "update");
+      } catch (err) {
+        return formatRouteError(err, c, config, logger, "validate:update");
       }
-      if (resource.permissions?.allowRecord) {
-        const allowedRecord = await resource.permissions.allowRecord(auth as AstrakeAuthResult, existingSnapshot);
-        if (!allowedRecord) {
-          return errorResponse("Forbidden", 403, requestId);
-        }
-      }
-      const payload = validatePayload(resource, parseBody(await c.req.json().catch(() => ({}))), "update");
+
       if (scopeOption && payload[scopeOption.field] !== undefined && payload[scopeOption.field] !== scopeOption.value) {
         return errorResponse("Forbidden", 403, requestId);
       }
-      const input = resource.hooks?.beforeUpdate
-        ? await resource.hooks.beforeUpdate({ id, input: payload, auth, resource, database: reqDb })
-        : payload;
+
       const audit = buildAudit(method, new URL(c.req.url).pathname, requestId);
       const tenantId = extractTenantIdFromAuth(config, auth);
-      events.emit("resource:update:before", { resource: resource.resource, action: "updated", record: input, audit, tenantId });
-      let record: Record<string, unknown> | null;
+      const postCommitCallbacks: Array<() => Promise<void> | void> = [];
+      let record: Record<string, unknown>;
       try {
-        record = await reqDb.update(resource, id, input, audit);
+        record = await runInOptionalTx(reqDb, resource.transactional !== false, async (txDb, tx) => {
+          const existingSnapshot = await txDb.get(resource, id, { forUpdate: Boolean(tx) });
+          if (!existingSnapshot) {
+            throw new AstrakeHttpError(404, "NOT_FOUND", "Not found");
+          }
+          if (scopeOption && existingSnapshot[scopeOption.field] !== scopeOption.value) {
+            throw new AstrakeHttpError(403, "FORBIDDEN", "Forbidden");
+          }
+          if (resource.permissions?.allowRecord) {
+            const allowedRecord = await resource.permissions.allowRecord(auth as AstrakeAuthResult, existingSnapshot);
+            if (!allowedRecord) {
+              throw new AstrakeHttpError(403, "FORBIDDEN", "Forbidden");
+            }
+          }
+
+          const ctx: ResourceHookContext = {
+            id,
+            operation: "update",
+            input: payload,
+            existing: existingSnapshot,
+            state: {},
+            auth,
+            resource,
+            database: txDb,
+            tx,
+            services: hookServices,
+            onCommit: (fn) => postCommitCallbacks.push(fn)
+          };
+          const hookOut = resource.hooks?.beforeUpdate ? await resource.hooks.beforeUpdate(ctx) : undefined;
+          const input = hookOut ?? ctx.input;
+          events.emit("resource:update:before", {
+            resource: resource.resource,
+            action: "updated",
+            record: stripSensitiveFields(input, resource),
+            audit,
+            tenantId
+          });
+          const updated = await txDb.update(resource, id, input, audit);
+          if (!updated) {
+            throw new AstrakeHttpError(404, "NOT_FOUND", "Not found");
+          }
+          const auditNew = mergeRedactedInput(updated, input, resource);
+          await writeAudit(config, txDb, resource, "update", auth, audit, existingSnapshot, auditNew, id);
+          ctx.result = updated;
+          await resource.hooks?.afterUpdate?.(updated, ctx);
+          return updated;
+        });
       } catch (err) {
-        if (err instanceof AstrakeDuplicateError) {
-          return c.json({ ok: false, error: err.message }, 409);
-        }
-        logger.error("db:update", err, requestId);
-        return c.json({ ok: false, error: String(err) }, 500);
+        return formatRouteError(err, c, config, logger, "db:update");
       }
-      if (!record) {
-        return c.json({ ok: false, error: "Not found" }, 404);
-      }
-      await writeAudit(config, reqDb, resource, "update", auth, audit, existingSnapshot, record, id);
-      await resource.hooks?.afterUpdate?.(record);
-      const eventPayload: ResourceEventPayload = { resource: resource.resource, action: "updated", record, audit, tenantId };
+
+      await flushPostCommit(postCommitCallbacks, logger, requestId);
+      const cleanRecord = stripSensitiveFields(record, resource);
+      const eventPayload: ResourceEventPayload = {
+        id,
+        resource: resource.resource,
+        action: "updated",
+        record: cleanRecord,
+        audit,
+        tenantId,
+        scope: scopeOption ? { [scopeOption.field]: scopeOption.value } : undefined
+      };
       events.emit("resource:update:after", eventPayload);
       events.emit(`resource:${resource.resource}:afterUpdate`, eventPayload);
-      realtime.publish(eventPayload);
+      realtime.publish(eventPayload, resource);
       const userRoles = auth?.roles ?? (auth?.claims?.roles as string[] | undefined) ?? [];
-      return c.json({ ok: true, data: filterFieldsByRole(record, resource, userRoles) });
+      return c.json({ ok: true, data: filterFieldsByRole(cleanRecord, resource, userRoles) });
     };
 
     const updateMethod = resource.updateMethod ?? "both";
@@ -991,68 +1497,123 @@ export async function initAstrakeServer(configOrPath: AstrakeConfig | string): P
         return auth;
       }
       const id = c.req.param("id");
-      const denied = await checkPermission(resource, "DELETE", auth, id).catch((err) => {
-        logger.error("permit", err, c.get("requestId"));
-        return err instanceof Response ? err : errorResponse(String(err), 403, c.get("requestId"));
-      });
+      const denied = await checkPermission(resource, "DELETE", auth, id).catch((err) =>
+        handlePermissionError(err, c, config, logger)
+      );
       if (denied) return denied;
       const requestId = c.get("requestId");
       const reqDb = c.get("db") ?? database;
       const scopeOption = getScopeOption(resource, auth);
-      if (scopeOption || resource.permissions?.allowRecord) {
-        const existing = await reqDb.get(resource, id);
-        if (!existing) {
-          return c.json({ ok: false, error: "Not found" }, 404);
-        }
-        if (scopeOption && existing[scopeOption.field] !== scopeOption.value) {
-          return errorResponse("Forbidden", 403, requestId);
-        }
-        if (resource.permissions?.allowRecord) {
-          const allowedRecord = await resource.permissions.allowRecord(auth as AstrakeAuthResult, existing);
-          if (!allowedRecord) {
-            return errorResponse("Forbidden", 403, requestId);
-          }
-        }
-      }
       const audit = buildAudit("DELETE", new URL(c.req.url).pathname, requestId);
       const tenantId = extractTenantIdFromAuth(config, auth);
-      await resource.hooks?.beforeDelete?.({ id, input: {}, auth, resource, database: reqDb });
-      events.emit("resource:delete:before", { resource: resource.resource, action: "deleted", audit, tenantId });
-      const record = await reqDb.delete(resource, id, audit);
-      if (!record) {
-        return c.json({ ok: false, error: "Not found" }, 404);
+      const postCommitCallbacks: Array<() => Promise<void> | void> = [];
+      let record: Record<string, unknown>;
+      try {
+        record = await runInOptionalTx(reqDb, resource.transactional !== false, async (txDb, tx) => {
+          const existing = await txDb.get(resource, id, { forUpdate: Boolean(tx) });
+          if (!existing) {
+            throw new AstrakeHttpError(404, "NOT_FOUND", "Not found");
+          }
+          if (scopeOption && existing[scopeOption.field] !== scopeOption.value) {
+            throw new AstrakeHttpError(403, "FORBIDDEN", "Forbidden");
+          }
+          if (resource.permissions?.allowRecord) {
+            const allowedRecord = await resource.permissions.allowRecord(auth as AstrakeAuthResult, existing);
+            if (!allowedRecord) {
+              throw new AstrakeHttpError(403, "FORBIDDEN", "Forbidden");
+            }
+          }
+          const ctx: ResourceHookContext = {
+            id,
+            operation: "delete",
+            input: {},
+            existing,
+            state: {},
+            auth,
+            resource,
+            database: txDb,
+            tx,
+            services: hookServices,
+            onCommit: (fn) => postCommitCallbacks.push(fn)
+          };
+          await resource.hooks?.beforeDelete?.(ctx);
+          events.emit("resource:delete:before", { resource: resource.resource, action: "deleted", audit, tenantId });
+          const deleted = await txDb.delete(resource, id, audit);
+          if (!deleted) {
+            throw new AstrakeHttpError(404, "NOT_FOUND", "Not found");
+          }
+          await writeAudit(config, txDb, resource, "delete", auth, audit, deleted, {}, deleted.id as string);
+          ctx.result = deleted;
+          await resource.hooks?.afterDelete?.(deleted, ctx);
+          return deleted;
+        });
+      } catch (err) {
+        return formatRouteError(err, c, config, logger, "db:delete");
       }
-      await writeAudit(config, reqDb, resource, "delete", auth, audit, record, {}, record.id as string);
-      await resource.hooks?.afterDelete?.(record);
-      const eventPayload: ResourceEventPayload = { resource: resource.resource, action: "deleted", record, audit, tenantId };
+
+      await flushPostCommit(postCommitCallbacks, logger, requestId);
+      const cleanRecord = stripSensitiveFields(record, resource);
+      const eventPayload: ResourceEventPayload = {
+        id,
+        resource: resource.resource,
+        action: "deleted",
+        record: cleanRecord,
+        audit,
+        tenantId,
+        scope: scopeOption ? { [scopeOption.field]: scopeOption.value } : undefined
+      };
       events.emit("resource:delete:after", eventPayload);
       events.emit(`resource:${resource.resource}:afterDelete`, eventPayload);
-      realtime.publish(eventPayload);
+      realtime.publish(eventPayload, resource);
       const userRoles = auth?.roles ?? (auth?.claims?.roles as string[] | undefined) ?? [];
-      return c.json({ ok: true, data: filterFieldsByRole(record, resource, userRoles) });
+      return c.json({ ok: true, data: filterFieldsByRole(cleanRecord, resource, userRoles) });
     });
 
     if (config.realtime.enabled) {
       app.get(`${resourceBase}/${config.realtime.sseSuffix}`, async (c) => {
-        const authResult = await authorize(config, resource, c, c.req.query("token"), database).catch((err) => {
-          logger.event("auth", String(err));
-          return errorResponse(String(err), 401, c.get("requestId"));
-        });
-        if (authResult instanceof Response) {
-          return authResult;
+        const ticket = c.req.query("ticket");
+        let authResult: AstrakeAuthResult | Response | undefined;
+        if (ticket) {
+          const consumed = realtime.consumeTicket(ticket);
+          if (!consumed) {
+            return errorResponse("Invalid or expired realtime ticket.", 401, c.get("requestId"));
+          }
+          authResult = consumed;
+        } else {
+          const queryToken = c.req.query("token");
+          const cookieToken = !c.req.header("authorization")
+            ? extractCookieToken(c, config.realtime.cookieName)
+            : undefined;
+          let tokenOverride = cookieToken;
+          if (!tokenOverride && queryToken) {
+            if (config.realtime.allowQueryToken === false) {
+              return errorResponse("Query token authentication is disabled for SSE.", 401, c.get("requestId"));
+            }
+            logger.event("realtime", "DEPRECATION: ?token= on SSE is deprecated; use POST /__astrake/realtime/ticket");
+            tokenOverride = queryToken;
+          }
+          authResult = await authorize(config, resource, c, tokenOverride, database).catch((err) => {
+            logger.event("auth", String(err));
+            return errorResponse(String(err), 401, c.get("requestId"));
+          });
+          if (authResult instanceof Response) {
+            return authResult;
+          }
         }
-        const denied = await checkPermission(resource, "GET_LIST", authResult).catch((err) => {
-          logger.error("permit", err, c.get("requestId"));
-          return err instanceof Response ? err : errorResponse(String(err), 403, c.get("requestId"));
-        });
+        const denied = await checkPermission(resource, "GET_LIST", authResult).catch((err) =>
+          handlePermissionError(err, c, config, logger)
+        );
         if (denied) return denied;
 
         const tenantId = extractTenantIdFromAuth(config, authResult);
         const scopeOption = getScopeOption(resource, authResult);
+        const userRoles = authResult?.roles ?? (authResult?.claims?.roles as string[] | undefined) ?? [];
         const authOpts: SseAuthOptions = {
           mode: "none",
           tenantId,
-          scope: scopeOption
+          scope: scopeOption,
+          roles: userRoles,
+          resource
         };
         return realtime.createSseResponse(resource.resource, c as unknown as Context, authOpts);
       });
@@ -1073,21 +1634,33 @@ export async function initAstrakeServer(configOrPath: AstrakeConfig | string): P
           if (auth instanceof Response) {
             return auth;
           }
-          const denied = await checkPermission(resource, "GET_LIST", auth).catch((err) => {
-            logger.error("permit", err, c.get("requestId"));
-            return err instanceof Response ? err : errorResponse(String(err), 403, c.get("requestId"));
-          });
+          const denied = await checkPermission(resource, "GET_LIST", auth).catch((err) =>
+            handlePermissionError(err, c, config, logger)
+          );
           if (denied) return denied;
 
           const tenantId = extractTenantIdFromAuth(config, auth);
           const scopeOption = getScopeOption(resource, auth);
+          const userRoles = auth?.roles ?? (auth?.claims?.roles as string[] | undefined) ?? [];
 
           const handler = upgradeWebSocket((c) => ({
             onOpen: (_event, ws) => {
-              realtime.attachSocket(resource.resource, ws, { tenantId, scope: scopeOption });
+              realtime.attachSocket(resource.resource, ws, {
+                tenantId,
+                scope: scopeOption,
+                roles: userRoles,
+                resourceDef: resource
+              });
               ws.send(JSON.stringify({ type: "ready", resource: resource.resource, tenantId }));
             },
-            onMessage: (event) => {
+            onMessage: async (event) => {
+              if (!config.realtime.allowClientPublish) {
+                return;
+              }
+              const postDenied = await checkPermission(resource, "POST", auth).catch(() => new Response(null, { status: 403 }));
+              if (postDenied) {
+                return;
+              }
               const text = typeof event.data === "string" ? event.data : "";
               let message: unknown = text;
               try {
@@ -1098,10 +1671,11 @@ export async function initAstrakeServer(configOrPath: AstrakeConfig | string): P
                 action: "message",
                 message,
                 tenantId,
+                scope: scopeOption ? { [scopeOption.field]: scopeOption.value } : undefined,
                 audit: buildAudit("WS", new URL(c.req.url).pathname, c.get("requestId"))
               };
               events.emit("realtime:message", payload);
-              realtime.publish(payload);
+              realtime.publish(payload, resource);
             },
             onClose: (_event, ws) => {
               realtime.detachSocket(resource.resource, ws);
@@ -1121,10 +1695,9 @@ export async function initAstrakeServer(configOrPath: AstrakeConfig | string): P
       if (auth instanceof Response) {
         return auth;
       }
-      const denied = await checkPermission(resource, "GET_ONE", auth, c.req.param("id")).catch((err) => {
-        logger.error("permit", err, c.get("requestId"));
-        return err instanceof Response ? err : errorResponse(String(err), 403, c.get("requestId"));
-      });
+      const denied = await checkPermission(resource, "GET_ONE", auth, c.req.param("id")).catch((err) =>
+        handlePermissionError(err, c, config, logger)
+      );
       if (denied) return denied;
       const reqDb = c.get("db") ?? database;
       let record = await reqDb.get(resource, c.req.param("id"));
@@ -1143,10 +1716,52 @@ export async function initAstrakeServer(configOrPath: AstrakeConfig | string): P
       }
       const includeParam = c.req.query("include");
       const includes = includeParam ? includeParam.split(",").map((s) => s.trim()).filter(Boolean) : [];
-      if (resource.computed) record = await resolveComputed(record, resource, auth, reqDb);
-      if (includes.length > 0) record = await resolveIncludes(record, resource, includes, resources, reqDb);
       const userRoles = auth?.roles ?? (auth?.claims?.roles as string[] | undefined) ?? [];
+      if (resource.computed) record = await resolveComputed(record, resource, auth, reqDb);
+      if (includes.length > 0) record = await resolveIncludes(record, resource, includes, resources, reqDb, auth, userRoles);
       return c.json({ ok: true, data: filterFieldsByRole(record, resource, userRoles) });
+    });
+  }
+
+  const schemaCheckMode = config.database.schemaCheck ?? "off";
+  if (schemaCheckMode !== "off" && resources.length > 0) {
+    const diff = await database.diffResources(resources);
+    if (diff.hasDrift) {
+      const summary = diff.entries
+        .filter((e) => e.missingTable || e.missingColumns.length > 0 || e.extraColumns.length > 0 || e.typeMismatches.length > 0)
+        .map((e) => `${e.table}: missing=[${e.missingColumns.join(",")}] extra=[${e.extraColumns.join(",")}] mismatches=${e.typeMismatches.length}`)
+        .join("; ");
+      if (schemaCheckMode === "strict") {
+        await database.close().catch(() => {});
+        throw new Error(`[astrake] Schema drift detected: ${summary}`);
+      }
+      logger.error("schema:diff", `Schema drift detected: ${summary}`);
+    }
+  }
+
+  if (config.realtime.enabled) {
+    app.post("/__astrake/realtime/ticket", async (c) => {
+      const cookieToken = !c.req.header("authorization")
+        ? extractCookieToken(c, config.realtime.cookieName)
+        : undefined;
+      const authResult = await authorize(
+        config,
+        { kind: "resource", resource: "_realtime_ticket", fields: {} },
+        c,
+        cookieToken,
+        database
+      ).catch((err) => {
+        logger.event("auth", String(err));
+        return errorResponse(String(err), 401, c.get("requestId"));
+      });
+      if (authResult instanceof Response) return authResult;
+      const effectiveAuth: AstrakeAuthResult = authResult ?? {
+        subject: "anonymous",
+        strategy: "custom",
+        token: ""
+      };
+      const issued = realtime.issueTicket(effectiveAuth, config.realtime.ticketTtlMs);
+      return c.json({ ok: true, data: issued, requestId: c.get("requestId") });
     });
   }
 
@@ -1157,10 +1772,32 @@ export async function initAstrakeServer(configOrPath: AstrakeConfig | string): P
   }
 
   if (config.upload) {
-    const uploadDir = config.upload.dir;
-    const serveAt = config.upload.serveAt ?? "/__astrake/uploads";
+    const uploadCfg = config.upload;
+    const uploadDir = uploadCfg.dir;
+    const serveAt = uploadCfg.serveAt;
     app.get(`${serveAt}/:filename`, async (c) => {
-      return serveUploadedFile(c.req.param("filename"), uploadDir);
+      const filename = c.req.param("filename");
+      const isPublicFile =
+        uploadCfg.auth === "public" ||
+        filename.startsWith("pub_") ||
+        Boolean(uploadCfg.publicPrefixes?.some((prefix) => filename.startsWith(prefix)));
+      if (!isPublicFile) {
+        const cookieToken = !c.req.header("authorization")
+          ? extractCookieToken(c, config.realtime.cookieName)
+          : undefined;
+        const auth = await authorize(
+          config,
+          { kind: "resource", resource: "_upload", fields: {} },
+          c,
+          cookieToken,
+          database
+        ).catch((err) => {
+          logger.event("auth", String(err));
+          return errorResponse(String(err), 401, c.get("requestId"));
+        });
+        if (auth instanceof Response) return auth;
+      }
+      return serveUploadedFile(filename, uploadDir, { inlineMimeTypes: uploadCfg.inlineMimeTypes });
     });
   }
 
@@ -1239,7 +1876,11 @@ export async function initAstrakeServer(configOrPath: AstrakeConfig | string): P
   events.emit("lifecycle:ready", { resources: resources.map((resource) => resource.resource) });
 
   const schedulerHandle = config.schedule && config.schedule.length > 0
-    ? startScheduler(config.schedule, { database, logger })
+    ? startScheduler(
+        config.schedule,
+        { database, logger, email: emailService, ai: aiService, events, realtime, config },
+        { timezone: config.scheduleOptions?.timezone }
+      )
     : undefined;
 
   const shutdownHooks: Array<() => Promise<void> | void> = [];
@@ -1298,7 +1939,9 @@ export async function initAstrakeServer(configOrPath: AstrakeConfig | string): P
         attachOnce(rateLimit({
           limit: effectiveMax,
           windowMs: effectiveWindowMs,
-          store: rateLimitStore,
+          keyFn: rlOpts.keyFn,
+          trustProxy: config.server.trustProxy,
+          store: getRateLimitStore(),
         }));
       }
 
@@ -1435,7 +2078,11 @@ export async function initAstrakeServer(configOrPath: AstrakeConfig | string): P
       shutdownHooks.push(callback);
     },
     app,
-    fetch: (request, server) => app.fetch(request, { server } as never),
+    fetch: (request, server) => {
+      const ip = server?.requestIP?.(request)?.address;
+      if (ip) registerRequestIp(request, ip);
+      return app.fetch(request, { server } as never);
+    },
     websocket,
     config,
     events,
@@ -1505,6 +2152,8 @@ export function createModuleContext(instance: AstrakeInstance): AstrakeModuleCon
     db: instance.database,
     auth: instance.config.auth,
     ai: instance.ai,
+    email: instance.email,
+    events: instance.events,
     realtime: instance.realtime,
     logAudit: (opts, options) =>
       logAudit(instance.database, opts, {

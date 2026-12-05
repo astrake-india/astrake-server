@@ -16,6 +16,7 @@ bunx astrake-server migrate        # apply pending SQL migrations
 bunx astrake-server migrate --status
 bunx astrake-server migrate --dry-run
 bunx astrake-server sfe-prep       # generate migrations/_migrations_embedded.ts
+bunx astrake-server schema:diff    # compare defineResource() schemas against live DB columns
 ```
 
 ## Public API Map (`@astrake/server`)
@@ -23,22 +24,22 @@ bunx astrake-server sfe-prep       # generate migrations/_migrations_embedded.ts
 | Category | Exports |
 |---|---|
 | Config & Resources | `defineAstrakeConfig`, `loadAstrakeConfig`, `resolveAstrakeConfig`, `validateAuth`, `defineResource`, `normalizeResourcePath` |
-| Runtime & Errors | `initAstrakeServer`, `createModuleContext`, `logAudit`, `AstrakeHttpError`, `AstrakeDuplicateError`, `AstrakeEventEmitter`, `AstrakeLogger` |
-| Database & Backup | `AstrakeDatabase`, `canonicalJson`, `type MigrationRecord`, `AstrakeMigrationEngine`, `backupSqliteDatabase`, `restoreSqliteBackup` |
+| Runtime & Errors | `initAstrakeServer`, `loadResources`, `createModuleContext`, `logAudit`, `AstrakeHttpError`, `AstrakeDuplicateError`, `AstrakeEventEmitter`, `AstrakeLogger` |
+| Database & Backup | `AstrakeDatabase`, `canonicalJson`, `validateEncryptionKey`, `type MigrationRecord`, `AstrakeMigrationEngine`, `backupSqliteDatabase`, `restoreSqliteBackup` |
 | Auth & JWT | `signAstrakeJwt`, `rotateAstrakeTokens`, `verifyJwtToken`, `verifyAstrakeJwt`, `resolveAuthFromContext` |
-| Middlewares & Validation | `requireAuth`, `requireRole`, `getPrincipal`, `requirePolicy`, `enforceSoD`, `requireThreshold`, `requireTimeWindow`, `idempotency`, `MemoryIdempotencyStore`, `validate`, `rateLimit`, `MemoryRateLimitStore`, `DatabaseRateLimitStore` |
-| Services & Utilities | `createAIService`, `createEmailService`, `createQueryExecutor`, `startScheduler`, `AstrakeRealtimeHub`, `exportToCsv`, `getCsvFilename`, `hasFileFields`, `handleFileUpload`, `serveUploadedFile`, `parsePagination`, `paginated`, `detectExistingBunApp`, `runInitWizard`, `scaffoldAstrakeProject` |
+| Middlewares & Validation | `requireAuth`, `requireRole`, `getPrincipal`, `requirePolicy`, `enforceSoD`, `requireThreshold`, `requireTimeWindow`, `idempotency`, `MemoryIdempotencyStore`, `validate`, `rateLimit`, `MemoryRateLimitStore`, `DatabaseRateLimitStore`, `registerRequestIp`, `getClientIp` |
+| Services & Utilities | `createAIService`, `createEmailService`, `createQueryExecutor`, `startScheduler`, `parseCronExpression`, `getZonedCronParts`, `matchesCronParts`, `AstrakeRealtimeHub`, `exportToCsv`, `getCsvFilename`, `hasFileFields`, `handleFileUpload`, `serveUploadedFile`, `DEFAULT_BLOCKED_EXTENSIONS`, `parsePagination`, `paginated`, `detectExistingBunApp`, `runInitWizard`, `scaffoldAstrakeProject` |
 | OpenAPI & Zod | `OpenAPIHono`, `createRoute`, `z` (from `@hono/zod-openapi`) |
 
 ## Core Contracts (`1.0.x`)
 
-1. **Config (`astrake.config.ts`):** Top-level keys are `name`, `mode` (`"development" | "production" | "test"`), `api: { base, version }`, `auth`, `database`, `routes`, `migrations`, `realtime`, `rateLimit`, `upload`, `schedule`, `ai`, `email`, `multiTenancy`, `cors`, `docs`, `logging`, `auditHashChain`. Never use `db:`, `auth.type:`, or root `base:`.
-2. **Resource Schema (`defineResource`):** Put fields directly under `fields: { ... }` (`string | number | boolean | json | datetime | file | file[]`). File constraints live in `fileOptions: { accept, maxSize, maxCount }`. `permissions.roles` is `string[]`. `auth` is `{ mode?: "inherit" | "public" | "protected" }`. `updateMethod` is `"put" | "patch" | "both"`.
-3. **Database (`import { SQL } from "bun"`):** Supports `client: "sqlite" | "mysql" | "postgresql"`. File SQLite defaults to `WAL`, `busy_timeout = 5000`, `synchronous = NORMAL`, `foreign_keys = ON`, `cache_size = -64000`, and `VACUUM INTO` auto-backup in `production` (`autoBackup: true`).
-4. **Realtime (Opt-In):** `/events` (SSE) and `/ws` (WebSocket) mount only when `realtime: { enabled: true }`. `AstrakeRealtimeHub` supports `publishToTenant`, `createTenantSseResponse` (`query-token`, `bearer-header`, `none`), `: ping\n\n` heartbeats (`25000ms`), and `Last-Event-ID` replay (`100`).
-5. **Auth Modes:** `"disabled"` throws in `production`. Other modes: `"static"`, `"jwt"` (`claimMapping`, `refreshSecret`, `customClaims`, `afterVerify`, `signAstrakeJwt`, `rotateAstrakeTokens`), `"custom"` (`verify(c)` + `afterVerify`).
+1. **Config (`astrake.config.ts`):** Top-level keys are `name`, `mode` (`"development" | "production" | "test"`), `server: { port, trustProxy }`, `api: { base, version }`, `auth`, `database`, `routes`, `migrations`, `realtime`, `rateLimit`, `upload`, `bulk`, `encryption`, `schedule`, `scheduleOptions`, `ai`, `email`, `multiTenancy`, `cors`, `docs`, `logging`, `auditHashChain`. Never use `db:`, `auth.type:`, or root `base:`.
+2. **Resource Schema (`defineResource`):** Put fields directly under `fields: { ... }` (`string | number | decimal | boolean | json | datetime | file | file[]`), with `writeOnly`, `encrypted`, `createOnly`/`immutable`, `precision`/`scale`. File constraints live in `fileOptions: { accept, maxSize, maxCount, public }`. `permissions.roles` is `string[]`. `auth` is `{ mode?: "inherit" | "public" | "protected" }`. `updateMethod` is `"put" | "patch" | "both"`. Hooks run inside a single DB transaction (`resource.transactional !== false`) with `HookContext` passed to `before*` and as the 2nd parameter to `after*(record, ctx)`.
+3. **Database (`import { SQL } from "bun"`):** Supports `client: "sqlite" | "mysql" | "postgresql"`. Provides `withTransaction()`, `nextSequence()`, `encryptField()`/`decryptField()`, `diffResources()`, and `installAuditImmutabilityTrigger()`. File SQLite defaults to `WAL`, `busy_timeout = 5000`, `synchronous = NORMAL`, `foreign_keys = ON`, `cache_size = -64000`, and `VACUUM INTO` auto-backup in `production` (`autoBackup: true`).
+4. **Realtime (Opt-In):** `/events` (SSE) and `/ws` (WebSocket) mount only when `realtime: { enabled: true }`. WebSocket client→server rebroadcast is disabled by default (`allowClientPublish: false`). Supports single-use SSE auth tickets (`POST /__astrake/realtime/ticket` + `?ticket=`), `publishToTenant`, `createTenantSseResponse`, `: ping\n\n` heartbeats (`25000ms`), and `Last-Event-ID` replay (`100`).
+5. **Auth Modes:** `"disabled"` throws in `production`. Other modes: `"static"`, `"jwt"` (`exp` required by default unless `allowNoExpiry: true`, `claimMapping`, `refreshSecret`, `customClaims`, `afterVerify`, `signAstrakeJwt`, `rotateAstrakeTokens`), `"custom"` (`verify(c)` + `afterVerify`).
 6. **Migrations:** Date-prefixed SQL (`YYYYMMDD_NNN_description.sql`) or `embeddedFiles` via `astrake-server sfe-prep`. Production defaults to `mode: "strict"` and `blockDestructive: true`.
-7. **System Endpoints:** `/health`, `/__astrake/health`, `/__astrake/metrics` (`astrake_*` JSON & Prometheus), `/__astrake/openapi.json`, `/__astrake/docs`, `/__astrake/uploads/:filename`.
+7. **System Endpoints:** `/health`, `/__astrake/health`, `/__astrake/metrics` (`astrake_*` JSON & Prometheus), `/__astrake/openapi.json`, `/__astrake/docs`, `/__astrake/uploads/:filename` (protected by default when auth is enabled), `POST /__astrake/realtime/ticket`.
 
 ## Canonical Examples
 
