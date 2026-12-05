@@ -449,7 +449,7 @@ export class AstrakeDatabase {
     const txConcurrencyCap =
       config.client === "postgresql" || config.client === "mysql"
         ? Math.max(1, configuredMax - 1)
-        : Number.POSITIVE_INFINITY;
+        : 1;
     this.txPoolState = { active: 0, max: txConcurrencyCap, waiters: [] };
 
     if (config.maxRows) {
@@ -1157,10 +1157,14 @@ export class AstrakeDatabase {
 
     if (options?.hashChain) {
       if (this.config.client === "sqlite") {
-        const lockKey = `${this.config.url}:${tenantId ?? "global"}`;
-        await AstrakeDatabase.withSqliteAuditLock(lockKey, async () => {
-          await this.execInTx(performInsert);
-        });
+        if (this._tx) {
+          await performInsert(this._tx);
+        } else {
+          const lockKey = `${this.config.url}:${tenantId ?? "global"}`;
+          await AstrakeDatabase.withSqliteAuditLock(lockKey, async () => {
+            await this.execInTx(performInsert);
+          });
+        }
       } else {
         await this.execInTx(performInsert);
       }
