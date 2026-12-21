@@ -1,6 +1,6 @@
 {
   "name": "@astrake/server",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Typed Bun + Hono composition toolkit for building APIs over standard open-source tools (SQLite/MySQL/PostgreSQL, OpenAPI 3.1.0, Zod, SSE/WebSocket, Nodemailer). Provided as-is with no guarantees.",
   "author": "Anuvab Chakraborty (https://github.com/madlybong)",
   "license": "MIT",

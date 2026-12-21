@@ -34,7 +34,7 @@ All non-`init` commands read `astrake.config.ts` from `process.cwd()`.
 | **Resource (`resource.ts`)** | `defineResource`, `normalizeResourcePath` |
 | **Runtime (`runtime.ts`)** | `initAstrakeServer`, `loadResources`, `logAudit`, `createModuleContext` |
 | **Database (`db.ts`)** | `AstrakeDatabase`, `canonicalJson`, `validateEncryptionKey`, `type MigrationRecord`, `AstrakeDuplicateError` (via `types.ts`) |
-| **Auth (`auth.ts`)** | `signAstrakeJwt`, `rotateAstrakeTokens`, `verifyJwtToken`, `verifyAstrakeJwt`, `resolveAuthFromContext`, `SignJwtOptions`, `RotateTokensOptions`, `VerifyJwtOptions` |
+| **Auth (`auth.ts`)** | `signAstrakeJwt`, `rotateAstrakeTokens`, `verifyJwtToken`, `verifyAstrakeJwt`, `resolveAuthFromContext`, `SignJwtOptions`, `RotateTokensOptions`, `RotatedAstrakeTokens`, `VerifyJwtOptions` |
 | **Middleware (`middleware.ts`)** | `requireAuth`, `requireRole`, `getPrincipal`, `requirePolicy`, `enforceSoD`, `requireThreshold`, `requireTimeWindow`, `idempotency`, `MemoryIdempotencyStore`, `validate`, `PolicyDecision`, `ThresholdTier`, `TimeWindowDecision`, `IdempotencyRecord`, `IdempotencyStore`, `IdempotencyOptions` |
 | **Rate Limit (`rate-limit.ts`)** | `rateLimit`, `MemoryRateLimitStore`, `DatabaseRateLimitStore`, `registerRequestIp`, `getClientIp`, `RateLimitStore`, `RateLimitOptions` |
 | **Realtime (`realtime.ts`)** | `AstrakeRealtimeHub`, `RealtimeHubOptions` |
@@ -582,12 +582,17 @@ export interface RotateTokensOptions {
   clockSkewSeconds?: number;
 }
 
-function signAstrakeJwt(payload: Record<string, unknown>, secret: string, options?: SignJwtOptions): Promise<string>;
-function rotateAstrakeTokens(refreshToken: string, options: RotateTokensOptions): Promise<{
+export interface RotatedAstrakeTokens {
   accessToken: string;
   refreshToken: string;
   claims: Record<string, unknown>;
-}>;
+  previousRefreshJti?: string;
+  nextRefreshJti: string;
+  accessJti: string;
+}
+
+function signAstrakeJwt(payload: Record<string, unknown>, secret: string, options?: SignJwtOptions): Promise<string>;
+function rotateAstrakeTokens(refreshToken: string, options: RotateTokensOptions): Promise<RotatedAstrakeTokens>;
 function verifyJwtToken(token: string, secret: string, optionsOrSkew?: number | {
   clockSkewSeconds?: number;
   issuer?: string;

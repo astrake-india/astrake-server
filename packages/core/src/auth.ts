@@ -73,13 +73,22 @@ export interface RotateTokensOptions {
   clockSkewSeconds?: number;
 }
 
+export interface RotatedAstrakeTokens {
+  accessToken: string;
+  refreshToken: string;
+  claims: Record<string, unknown>;
+  previousRefreshJti?: string;
+  nextRefreshJti: string;
+  accessJti: string;
+}
+
 /**
  * Verifies a refresh token and rotates it into a new access + refresh token pair.
  */
 export async function rotateAstrakeTokens(
   refreshToken: string,
   options: RotateTokensOptions
-): Promise<{ accessToken: string; refreshToken: string; claims: Record<string, unknown> }> {
+): Promise<RotatedAstrakeTokens> {
   const verifySecret = options.refreshSecret ?? options.secret;
   const claims = await verifyJwtToken(refreshToken, verifySecret, {
     clockSkewSeconds: options.clockSkewSeconds ?? 0,
@@ -97,6 +106,9 @@ export async function rotateAstrakeTokens(
     throw new Error("Token is not a refresh token.");
   }
 
+  const previousRefreshJti =
+    typeof claims.jti === "string" ? claims.jti : undefined;
+
   const baseClaims: Record<string, unknown> = { ...claims };
   delete baseClaims.iat;
   delete baseClaims.exp;
@@ -104,8 +116,11 @@ export async function rotateAstrakeTokens(
   delete baseClaims.token_use;
   delete baseClaims.type;
 
+  const accessJti = crypto.randomUUID();
+  const nextRefreshJti = crypto.randomUUID();
+
   const accessToken = await signAstrakeJwt(
-    { ...baseClaims, jti: crypto.randomUUID(), token_use: "access", type: "access" },
+    { ...baseClaims, jti: accessJti, token_use: "access", type: "access" },
     options.secret,
     {
       expiresInSeconds: options.accessExpiresInSeconds ?? 900,
@@ -115,7 +130,7 @@ export async function rotateAstrakeTokens(
   );
 
   const nextRefreshToken = await signAstrakeJwt(
-    { ...baseClaims, jti: crypto.randomUUID(), token_use: "refresh", type: "refresh" },
+    { ...baseClaims, jti: nextRefreshJti, token_use: "refresh", type: "refresh" },
     verifySecret,
     {
       expiresInSeconds: options.refreshExpiresInSeconds ?? 604_800,
@@ -127,7 +142,13 @@ export async function rotateAstrakeTokens(
   return {
     accessToken,
     refreshToken: nextRefreshToken,
-    claims: baseClaims,
+    claims: {
+      ...baseClaims,
+      ...(previousRefreshJti ? { jti: previousRefreshJti } : {}),
+    },
+    previousRefreshJti,
+    nextRefreshJti,
+    accessJti,
   };
 }
 

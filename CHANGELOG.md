@@ -4,6 +4,14 @@
 
 ---
 
+## [1.0.3] — 2026-12-22
+
+### Auth & Token Rotation
+
+- **Refresh Token JTI Visibility (`auth.ts`):** Added explicit `RotatedAstrakeTokens` return type to `rotateAstrakeTokens()`, returning `previousRefreshJti?: string`, `nextRefreshJti: string`, and `accessJti: string` alongside `accessToken`, `refreshToken`, and `claims` (while preserving `claims.jti` when present on the incoming refresh token). Enables downstream applications to enforce single-use refresh-token replay detection and session revocation without re-decoding the newly issued JWTs.
+
+---
+
 ## [1.0.2] — 2026-12-05
 
 ### Security & Bug Fixes
